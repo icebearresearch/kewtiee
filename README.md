@@ -18,7 +18,7 @@ The installer copies the plugin into that profile, downloads the pinned Electron
 
 Restart Hermes and enter `/kewtiee`. Use `/kewtiee playground` to request a browser preview. Screen capture is available only in desktop mode.
 
-This preview uses English. Some menu labels and messages appear as bracketed keys until their English text is filled in. You can customize them in [static/content.json](static/content.json) before installation.
+You can customize the English interface labels in [static/content.json](static/content.json) before installation. Yuki reacts to gestures with animations. Leave the entries under `petLines.yuki` blank to keep these interactions silent.
 
 ## Meet Yuki
 

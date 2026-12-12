@@ -186,7 +186,7 @@ function grabPet(event) {
   if (menuOpen) toggleMenu(false);
   event.preventDefault();
   canvas.setPointerCapture(event.pointerId);
-  dragOrigin = { x: engine.x, y: engine.y, bounds, placed: engine.placed, seated: engine.state === "sit" };
+  dragOrigin = { pointerId: event.pointerId, x: engine.x, y: engine.y, bounds, placed: engine.placed, seated: engine.state === "sit" };
   setAim(desktop && (useHandle || (event.ctrlKey && !event.shiftKey)));
   engine.pointerDown(engine.x + point.x, engine.displayY + point.y, zone);
 }
@@ -201,7 +201,7 @@ document.addEventListener("pointermove", event => {
     receivePointer(event.clientX - rect.left, event.clientY - rect.top, point.x, point.y, event.buttons);
   }
 });
-function returnFromAim() {
+function restoreDragOrigin() {
   engine.press = null;
   engine.placed = dragOrigin.placed;
   engine.enter(dragOrigin.seated ? "sit" : "idle");
@@ -220,7 +220,7 @@ function release(event) {
   }
   const inspect = desktop && engine?.press && engine.state === "drag" && !cancelled && bridge.inspect();
   if (inspect || (engine?.press && (useHandle || (cancelled && aiming)))) {
-    returnFromAim();
+    restoreDragOrigin();
     if (inspect) {
       clearTimeout(hideTimer);
       hideTimer = null;
@@ -235,7 +235,7 @@ canvas.addEventListener("pointerup", release);
 canvas.addEventListener("pointercancel", release);
 canvas.addEventListener("lostpointercapture", () => {
   if (engine?.press) {
-    if (aiming) returnFromAim();
+    if (aiming) restoreDragOrigin();
     else engine.pointerUp(true);
   }
   useHandle = false;
@@ -276,10 +276,14 @@ function animate(time) {
   const dt = lastTime ? time - lastTime : 0; lastTime = time;
   if (engine && clips) {
     const snapshot = engine.update(menuOpen ? 0 : dt);
-    $("#pet").dataset.state = snapshot.state;
-    $("#pet").dataset.chatPose = snapshot.chatPose || "";
-    $("#pet").dataset.frame = String(snapshot.frame);
-    $("#pet").dataset.placed = String(snapshot.placed);
+    const pet = $("#pet");
+    if (pet.dataset.state !== snapshot.state) {
+      pet.dataset.state = snapshot.state;
+      $("#sit").textContent = t(snapshot.state === "sit" ? "petStand" : "petSit");
+    }
+    pet.dataset.chatPose = snapshot.chatPose || "";
+    pet.dataset.frame = String(snapshot.frame);
+    pet.dataset.placed = String(snapshot.placed);
     if (!desktop) {
       $("#pet").style.transform = `translate3d(${snapshot.x}px, ${snapshot.y}px, 0)`;
     } else {
@@ -330,6 +334,16 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
         overChat = !!data.overChat;
         setBounds(engine.state === "drag" ? data.cursorArea : data.area);
         receivePointer(data.cursor.x, data.cursor.y, data.cursor.x - data.window.x, data.cursor.y - data.window.y);
+      });
+      bridge.onCancelGesture(() => {
+        lastHit = null;
+        if (engine?.press && dragOrigin) restoreDragOrigin();
+        useHandle = false;
+        setAim(false);
+        if (dragOrigin && canvas.hasPointerCapture(dragOrigin.pointerId)) {
+          canvas.releasePointerCapture(dragOrigin.pointerId);
+        }
+        dragOrigin = null;
       });
       bridge.onHome(() => engine?.home());
     } else setBounds(stageBounds());

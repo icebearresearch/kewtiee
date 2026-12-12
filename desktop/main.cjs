@@ -1,5 +1,5 @@
 "use strict";
-const { app, BrowserWindow, desktopCapturer, ipcMain, screen, session, shell } = require("electron");
+const { app, BrowserWindow, desktopCapturer, ipcMain, powerMonitor, screen, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -176,7 +176,8 @@ async function run(dataDirectory) {
     webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false,
       sandbox: true, webSecurity: true, backgroundThrottling: false, ...(testing ? { offscreen: true } : {}) } });
   petWindow.setAlwaysOnTop(true, "floating");
-  petWindow.setIgnoreMouseEvents(true, { forward: true });
+  // The cursor timer already tracks hover through transparent areas.
+  petWindow.setIgnoreMouseEvents(true);
   protect(petWindow);
   const petURL = new URL(localURL); petURL.pathname = "/pet";
   ipcMain.handle("pet:init", event => { if (!validSender(event)) throw new Error("Invalid sender"); return { area: area(screen.getDisplayMatching(petWindow.getBounds())) }; });
@@ -200,8 +201,36 @@ async function run(dataDirectory) {
   });
   let maskingPet = false;
   function syncMouseInput() {
-    petWindow.setIgnoreMouseEvents(maskingPet || !interactive, { forward: true });
+    petWindow.setIgnoreMouseEvents(maskingPet || !interactive);
   }
+  let wakeTimer;
+  function cancelGesture() {
+    if (ownedWindow(petWindow)) petWindow.webContents.send("pet:cancel-gesture");
+  }
+  function restoreInput() {
+    if (!ownedWindow(petWindow)) return;
+    cancelGesture();
+    // Reapply even when the cursor hasn't crossed a hit boundary since sleep.
+    syncMouseInput();
+    petWindow.webContents.invalidate();
+    clearTimeout(wakeTimer);
+    // Display restoration can finish after resume. Use the latest hit, and
+    // leave any new drag alone when the delayed refresh runs.
+    wakeTimer = setTimeout(() => {
+      if (ownedWindow(petWindow)) syncMouseInput();
+    }, 1000);
+  }
+  powerMonitor.on("suspend", cancelGesture);
+  powerMonitor.on("lock-screen", cancelGesture);
+  powerMonitor.on("resume", restoreInput);
+  powerMonitor.on("unlock-screen", restoreInput);
+  petWindow.once("closed", () => {
+    clearTimeout(wakeTimer);
+    powerMonitor.off("suspend", cancelGesture);
+    powerMonitor.off("lock-screen", cancelGesture);
+    powerMonitor.off("resume", restoreInput);
+    powerMonitor.off("unlock-screen", restoreInput);
+  });
   ipcMain.on("pet:hit", (event, value) => {
     if (!validSender(event) || typeof value !== "boolean" || value === interactive) return;
     interactive = value;

@@ -36,5 +36,9 @@ contextBridge.exposeInMainWorld("desktopPet", Object.freeze({
   onChat: callback => ipcRenderer.on("pet:chat-state", (_event, data) => callback(data)),
   quit: () => ipcRenderer.send("pet:quit"),
   onCursor: callback => ipcRenderer.on("pet:cursor", (_event, data) => callback(data)),
+  onCancelGesture: callback => ipcRenderer.on("pet:cancel-gesture", () => {
+    start = drop = null;
+    callback();
+  }),
   onHome: callback => ipcRenderer.on("pet:home", () => callback())
 }));
