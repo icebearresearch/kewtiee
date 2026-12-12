@@ -1,0 +1,316 @@
+"use strict";
+const { app, BrowserWindow, desktopCapturer, ipcMain, screen, session, shell } = require("electron");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.resolve(__dirname, "..");
+const { WIDTH, HEIGHT, MAX_OVERHANG, clamp } = require("../static/pet-engine.js");
+const { regionAt } = require("./region.cjs");
+const args = process.argv.slice(2);
+const flag = name => args.includes(name);
+const option = name => { const index = args.indexOf(name); return index < 0 ? null : args[index + 1]; };
+const testing = flag("--test");
+const manifestId = /^name:\s*([a-z][a-z0-9-]+)$/m.exec(fs.readFileSync(path.join(root, "plugin.yaml"), "utf8"))?.[1];
+const home = option("--home");
+const directory = option("--data-dir") || (home && manifestId ? path.join(home, "plugin-data", manifestId) : null);
+if (!directory || !path.isAbsolute(directory)) { console.error("Pass an absolute --data-dir or --home path."); app.exit(2); }
+else {
+  const dataDirectory = path.resolve(directory);
+  fs.mkdirSync(dataDirectory, { recursive: true });
+  app.setPath("userData", path.join(dataDirectory, "desktop-runtime"));
+  app.setPath("sessionData", path.join(dataDirectory, "desktop-runtime", "session"));
+  if (!app.requestSingleInstanceLock()) app.quit();
+  else run(dataDirectory).catch(error => { console.error(error.message); app.exit(1); });
+}
+
+async function run(dataDirectory) {
+  let backend, petWindow, cursorTimer, localURL;
+  let chatWindow, chatId, chatLoaded = false, chatHeight = 74, chatWidth = 312;
+  let capturing = false, chatRevision = 0, queuedRegion = null;
+  let flightWindow, flightReady, flightRect, flightSequence = 0, lastFlightCursor;
+  let selectedVisible = false, interactive = false;
+  const readiness = path.join(dataDirectory, "desktop-ready.json");
+  const python = option("--python") || process.env.HERMES_PYTHON || "python";
+  function area(display) {
+    const r = display.workArea, screenRect = display.bounds;
+    const bottom = screenRect.y + screenRect.height - (r.y + r.height);
+    return { left: r.x, top: r.y, width: r.width, height: r.height,
+      overhang: clamp(bottom, 0, MAX_OVERHANG) };
+  }
+  function ownedWindow(window) { return window && !window.isDestroyed(); }
+  function validSender(event) {
+    return ownedWindow(petWindow) && event.sender === petWindow.webContents && event.senderFrame === petWindow.webContents.mainFrame && event.senderFrame.url.startsWith(`${new URL(localURL).origin}/pet`);
+  }
+  function protect(window) {
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      try {
+        const parsed = new URL(url);
+        if (["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password && parsed.origin !== new URL(localURL).origin && !testing) shell.openExternal(parsed.href);
+      } catch { /* Invalid URLs never leave the application. */ }
+      return { action: "deny" };
+    });
+    window.webContents.on("will-navigate", event => event.preventDefault());
+    window.webContents.on("will-attach-webview", event => event.preventDefault());
+  }
+  function chatSender(event) {
+    return ownedWindow(chatWindow) && event.sender === chatWindow.webContents &&
+      event.senderFrame === chatWindow.webContents.mainFrame &&
+      event.senderFrame.url === new URL("/chat", localURL).href;
+  }
+  function positionChat() {
+    if (!chatId || !ownedWindow(chatWindow) || !ownedWindow(petWindow)) return;
+    const pet = petWindow.getBounds(), work = screen.getDisplayMatching(pet).workArea;
+    const width = Math.min(chatWidth, work.width), height = Math.min(chatHeight, work.height);
+    const right = work.x + work.width, bottom = work.y + work.height;
+    // Reserve the full answer width even for the small thought bubble.
+    let side = "right", x = pet.x + WIDTH - 44, y = pet.y + 163 - height;
+    if (x + 322 > right) { x = pet.x + 44 - width; side = "left"; }
+    if (side === "left" && pet.x + 44 - 322 < work.x) {
+      x = pet.x + (WIDTH - width) / 2;
+      side = pet.y >= work.y + height ? "above" : "below";
+      y = side === "above" ? pet.y - height : pet.y + HEIGHT;
+    }
+    chatWindow.webContents.send("chat:side", side);
+    chatWindow.setBounds({ x: Math.round(clamp(x, work.x, right - width)),
+      y: Math.round(clamp(y, work.y, bottom - height)), width, height }, false);
+  }
+  async function fly(question, accent) {
+    const sequence = ++flightSequence;
+    const origin = chatWindow.getBounds(), work = screen.getDisplayMatching(origin).workArea;
+    const width = Math.min(350, work.width), height = Math.min(550, work.height);
+    const cx = origin.x + origin.width / 2, cy = origin.y + origin.height / 2;
+    const x = Math.round(clamp(cx - width / 2, work.x, work.x + work.width - width));
+    const y = Math.round(clamp(cy + 68 - height, work.y, work.y + work.height - height));
+    if (!ownedWindow(flightWindow)) {
+      flightWindow = new BrowserWindow({ x, y, width, height, frame: false, transparent: true,
+        show: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, resizable: false,
+        movable: false, hasShadow: false, backgroundColor: "#00000000",
+        webPreferences: { preload: path.join(__dirname, "flight-preload.cjs"), sandbox: true,
+          contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+          ...(testing ? { offscreen: true } : {}) } });
+      flightWindow.setIgnoreMouseEvents(true);
+      protect(flightWindow);
+      flightWindow.on("closed", () => { flightRect = flightWindow = null; });
+      flightReady = flightWindow.loadURL(new URL("/flight", localURL).href);
+    }
+    await flightReady;
+    if (sequence !== flightSequence || !ownedWindow(flightWindow)) return;
+    flightRect = { x, y, width, height };
+    lastFlightCursor = null;
+    flightWindow.setBounds(flightRect, false);
+    flightWindow.webContents.send("flight:start", { question, accent, x: cx - x, y: cy - y, sequence });
+    if (!testing) flightWindow.showInactive();
+  }
+  function selectChat() {
+    chatWindow.webContents.send("chat:select", chatId, queuedRegion);
+    queuedRegion = null;
+  }
+  function toggleChat(id, region = null) {
+    chatRevision++;
+    chatId = id;
+    queuedRegion = region;
+    if (!id) {
+      if (ownedWindow(chatWindow)) {
+        chatWindow.hide();
+        if (chatLoaded) chatWindow.webContents.send("chat:select", null);
+      }
+      return;
+    }
+    if (!ownedWindow(chatWindow)) {
+      chatWindow = new BrowserWindow({ width: 326, height: chatHeight, frame: false, transparent: true,
+        show: false, skipTaskbar: true, alwaysOnTop: true, resizable: false, movable: false, hasShadow: false,
+        backgroundColor: "#00000000", autoHideMenuBar: true,
+        webPreferences: { preload: path.join(__dirname, "chat-preload.cjs"), sandbox: true, contextIsolation: true,
+          nodeIntegration: false, webSecurity: true, backgroundThrottling: false, ...(testing ? { offscreen: true } : {}) } });
+      protect(chatWindow);
+      chatWindow.on("closed", () => {
+        queuedRegion = null;
+        chatRevision++;
+        chatWindow = null;
+        chatLoaded = false;
+        chatId = null;
+        if (ownedWindow(petWindow)) petWindow.webContents.send("pet:chat-state", { dismiss: true });
+      });
+      chatWindow.webContents.on("did-finish-load", () => {
+        chatLoaded = true;
+        if (chatId) selectChat();
+      });
+      const url = new URL(localURL);
+      url.pathname = "/chat";
+      chatWindow.loadURL(url.href);
+    } else if (chatLoaded) selectChat();
+    positionChat();
+  }
+  function cleanup() {
+    clearInterval(cursorTimer);
+    if (backend && backend.exitCode === null) backend.kill();
+    try { const current = JSON.parse(fs.readFileSync(readiness, "utf8")); if (current.pid === process.pid) fs.unlinkSync(readiness); } catch { /* An absent readiness file needs no cleanup. */ }
+  }
+  app.on("before-quit", cleanup);
+  process.on("exit", () => { if (backend && backend.exitCode === null) backend.kill(); });
+  app.on("window-all-closed", () => app.quit());
+  app.on("second-instance", () => { if (ownedWindow(petWindow)) petWindow.webContents.send("pet:home"); });
+  await app.whenReady();
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.on("will-download", event => event.preventDefault());
+  backend = spawn(python, ["-m", "expedition.server", "--data-dir", dataDirectory], { cwd: root, windowsHide: true,
+    env: { ...process.env, PYTHONUTF8: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+  localURL = await new Promise((resolve, reject) => {
+    let output = "", errorOutput = "";
+    const timeout = setTimeout(() => reject(new Error("Local companion service did not start.")), 20000);
+    backend.stdout.on("data", data => {
+      output = (output + data.toString()).slice(-4096);
+      const match = output.match(/http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+/);
+      if (match) { clearTimeout(timeout); resolve(match[0]); }
+    });
+    backend.stderr.on("data", data => { errorOutput = (errorOutput + data.toString()).slice(-1200); });
+    backend.once("error", error => { clearTimeout(timeout); reject(error); });
+    backend.once("exit", code => { clearTimeout(timeout); reject(new Error(`Local service exited (${code}): ${errorOutput}`)); if (ownedWindow(petWindow)) app.quit(); });
+  });
+  const initial = area(screen.getPrimaryDisplay());
+  petWindow = new BrowserWindow({ width: WIDTH, height: HEIGHT,
+    x: Math.round(initial.left + (initial.width - WIDTH) * .5), y: initial.top + initial.height - HEIGHT,
+    transparent: true, frame: false, resizable: false, movable: false, skipTaskbar: true, alwaysOnTop: true,
+    focusable: false, show: false, hasShadow: false, backgroundColor: "#00000000", autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false,
+      sandbox: true, webSecurity: true, backgroundThrottling: false, ...(testing ? { offscreen: true } : {}) } });
+  petWindow.setAlwaysOnTop(true, "floating");
+  petWindow.setIgnoreMouseEvents(true, { forward: true });
+  protect(petWindow);
+  const petURL = new URL(localURL); petURL.pathname = "/pet";
+  ipcMain.handle("pet:init", event => { if (!validSender(event)) throw new Error("Invalid sender"); return { area: area(screen.getDisplayMatching(petWindow.getBounds())) }; });
+  let aboveBar = false;
+  ipcMain.on("pet:move", (event, value) => {
+    if (!validSender(event) || !value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return;
+    const display = area(screen.getDisplayNearestPoint({ x: Math.round(value.x + WIDTH / 2), y: Math.round(value.y + HEIGHT / 2) }));
+    const x = Math.round(clamp(value.x, display.left, display.left + display.width - WIDTH));
+    const floor = display.top + display.height - HEIGHT;
+    const overhang = value.seated === true ? display.overhang : 0;
+    const y = Math.round(clamp(value.y, display.top, floor + overhang));
+    if (aboveBar !== (y > floor)) {
+      aboveBar = y > floor;
+      petWindow.setAlwaysOnTop(true, aboveBar ? "pop-up-menu" : "floating");
+    }
+    const current = petWindow.getBounds();
+    if (current.x !== x || current.y !== y) {
+      petWindow.setPosition(x, y, false);
+      positionChat();
+    }
+  });
+  ipcMain.on("pet:hit", (event, value) => {
+    if (!validSender(event) || typeof value !== "boolean" || value === interactive) return;
+    interactive = value; petWindow.setIgnoreMouseEvents(!value, { forward: true });
+  });
+  ipcMain.on("pet:visible", (event, value) => {
+    if (!validSender(event) || typeof value !== "boolean") return;
+    selectedVisible = value;
+    if (!testing && value) petWindow.showInactive();
+    else if (!value) petWindow.hide();
+  });
+  ipcMain.on("pet:chat", (event, id) => {
+    if (validSender(event) && (id === null || id === "yuki")) toggleChat(id);
+  });
+  async function captureScreen(point = null) {
+    if (!ownedWindow(petWindow) || capturing) return null;
+    const revision = chatRevision;
+    capturing = true;
+    try {
+      const display = point ? screen.getDisplayNearestPoint(point) : screen.getDisplayMatching(petWindow.getBounds());
+      const { width, height } = display.bounds;
+      const scale = Math.min(display.scaleFactor, (point ? 3840 : 1920) / Math.max(width, height));
+      if (point && !testing) {
+        petWindow.hide();
+        // Allow the compositor to remove Yuki from the underlying text.
+        await new Promise(resolve => setTimeout(resolve, 80));
+        if (revision !== chatRevision || !ownedWindow(petWindow)) return null;
+      }
+      // Test fixtures never enumerate or capture actual desktop sources.
+      const sources = testing
+        ? [{ display_id: "other" }, { display_id: String(display.id), thumbnail: await petWindow.webContents.capturePage() }]
+        : await desktopCapturer.getSources({ types: ["screen"],
+            thumbnailSize: { width: Math.round(width * scale), height: Math.round(height * scale) } });
+      let image = sources.find(source => source.display_id === String(display.id))?.thumbnail;
+      if (revision !== chatRevision || !image || image.isEmpty()) return null;
+      let focus;
+      if (point) {
+        const region = regionAt(point, display.bounds, image.getSize());
+        if (!region) return null;
+        image = image.crop(region.rect);
+        if (image.isEmpty()) return null;
+        focus = region.focus;
+      }
+      for (const quality of [88, 72, 55]) {
+        const jpeg = image.toJPEG(quality);
+        if (jpeg.length && jpeg.length <= 1536 * 1024) return { jpeg: jpeg.toString("base64"), focus };
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      capturing = false;
+      if (point && !testing && selectedVisible && ownedWindow(petWindow)) petWindow.showInactive();
+    }
+  }
+  ipcMain.handle("chat:capture", async event => {
+    if (!chatSender(event) || !chatId || (!testing && !chatWindow.isVisible())) return null;
+    return (await captureScreen())?.jpeg || null;
+  });
+  ipcMain.on("pet:inspect", async (event, point) => {
+    if (!validSender(event) || !selectedVisible || !Number.isSafeInteger(point?.x) || !Number.isSafeInteger(point?.y)) return;
+    const revision = chatRevision;
+    const result = await captureScreen(point);
+    if (revision === chatRevision && ownedWindow(petWindow) && selectedVisible)
+      toggleChat("yuki", result || { failed: true });
+  });
+  ipcMain.on("chat:float", (event, question, accent) => {
+    if (chatSender(event) && chatId && typeof question === "string" && question.length <= 800 &&
+        typeof accent === "string" && /^#[0-9a-f]{6}$/i.test(accent)) fly(question, accent).catch(() => {});
+  });
+  ipcMain.on("flight:done", (event, sequence) => {
+    if (ownedWindow(flightWindow) && event.sender === flightWindow.webContents && sequence === flightSequence) {
+      flightRect = null;
+      flightWindow.hide();
+    }
+  });
+  ipcMain.on("chat:resize", (event, height, width) => {
+    if (!chatSender(event) || !chatId || !Number.isFinite(height) || !Number.isFinite(width)) return;
+    chatHeight = clamp(Math.ceil(height) + 24, 62, 420);
+    chatWidth = clamp(Math.ceil(width) + 32, 100, 368);
+    positionChat();
+    if (!testing && !chatWindow.isVisible()) chatWindow.showInactive();
+  });
+  ipcMain.on("chat:animate", (event, action, length) => {
+    if (chatSender(event) && chatId && ownedWindow(petWindow) && [null, "thinking", "speaking"].includes(action) &&
+        Number.isInteger(length) && length >= 0 && length <= 3000)
+      petWindow.webContents.send("pet:chat-state", { action, length });
+  });
+  ipcMain.on("chat:hold", (event, hold) => {
+    if (chatSender(event) && chatId && ownedWindow(petWindow) && typeof hold === "boolean")
+      petWindow.webContents.send("pet:chat-state", { hold });
+  });
+  ipcMain.on("chat:dismiss", event => {
+    if (chatSender(event) && ownedWindow(petWindow)) petWindow.webContents.send("pet:chat-state", { dismiss: true });
+  });
+  petWindow.on("closed", () => {
+    if (ownedWindow(chatWindow)) chatWindow.destroy();
+    if (ownedWindow(flightWindow)) flightWindow.destroy();
+  });
+  ipcMain.on("pet:quit", event => { if (validSender(event)) app.quit(); });
+  await petWindow.loadURL(petURL.href);
+  if (!testing) cursorTimer = setInterval(() => {
+    if (!ownedWindow(petWindow)) return;
+    const cursor = screen.getCursorScreenPoint(), window = petWindow.getBounds();
+    if (flightRect && (lastFlightCursor?.x !== cursor.x || lastFlightCursor?.y !== cursor.y)) {
+      const x = cursor.x - flightRect.x, y = cursor.y - flightRect.y;
+      if (lastFlightCursor && x >= 0 && y >= 0 && x <= flightRect.width && y <= flightRect.height)
+        flightWindow.webContents.send("flight:point", { x, y });
+      lastFlightCursor = cursor;
+    }
+    const rect = chatId && ownedWindow(chatWindow) && chatWindow.isVisible() && chatWindow.getBounds();
+    const overChat = !!rect && cursor.x >= rect.x && cursor.x < rect.x + rect.width &&
+      cursor.y >= rect.y && cursor.y < rect.y + rect.height;
+    petWindow.webContents.send("pet:cursor", { cursor, window, overChat, area: area(screen.getDisplayMatching(window)), cursorArea: area(screen.getDisplayNearestPoint(cursor)) });
+  }, 16);
+  fs.writeFileSync(readiness, JSON.stringify({ pid: process.pid, url: localURL, started_at: new Date().toISOString() }), { mode: 0o600 });
+}

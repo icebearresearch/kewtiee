@@ -1,0 +1,8 @@
+{
+  "name": "kewtiee",
+  "version": "0.13.0",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": { "postinstall": "node node_modules/electron/install.js", "start": "electron ." },
+  "dependencies": { "electron": "45.7.0" }
+}

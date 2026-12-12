@@ -1,0 +1,44 @@
+{
+  "brand": {
+    "name": "kewtiee"
+  },
+  "en": {
+    "requestError": "",
+    "petMenu": "",
+    "petInspect": "",
+    "petPause": "",
+    "petResume": "",
+    "petSit": "",
+    "petHome": "",
+    "petSleep": "",
+    "petClose": "",
+    "petConnection": "",
+    "petBond": "",
+    "cancel": "",
+    "cancelled": "",
+    "retry": "",
+    "unavailable": "",
+    "searchFailed": "",
+    "readFailed": "",
+    "modelFailed": "",
+    "timeout": "",
+    "chatMessage": "",
+    "chatSend": "",
+    "chatScreen": "",
+    "chatRemoveScreen": "",
+    "chatScreenFailed": "",
+    "chatClear": "",
+    "chatThinking": "",
+    "chatBusy": "",
+    "chatReply": ""
+  },
+  "petLines": {
+    "yuki": {
+      "headpat": "",
+      "pinch": "",
+      "pickup": "",
+      "land": "",
+      "affection": ""
+    }
+  }
+}

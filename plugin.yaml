@@ -1,0 +1,16 @@
+name: kewtiee
+manifest_version: 1
+version: 0.13.0
+requires_hermes: ">=0.23.6"
+description: Chat with Yuki on your desktop and ask about a screen region using Hermes.
+author: icebearresearch
+hooks: []
+provides_tools:
+  - expedition_pet
+  - expedition_companions
+  - expedition_choose
+  - expedition_status
+  - expedition_prepare
+  - expedition_save_postcard
+  - expedition_cancel
+  - expedition_journal
