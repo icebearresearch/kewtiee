@@ -232,7 +232,7 @@ async function run(dataDirectory) {
     powerMonitor.off("unlock-screen", restoreInput);
   });
   ipcMain.on("pet:hit", (event, value) => {
-    if (!validSender(event) || typeof value !== "boolean" || value === interactive) return;
+    if (!validSender(event) || typeof value !== "boolean") return;
     interactive = value;
     if (!maskingPet) syncMouseInput();
   });

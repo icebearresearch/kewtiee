@@ -11,6 +11,7 @@ if (desktop) { document.documentElement.classList.add("desktop"); document.body.
 let content = {}, language = "en";
 let engine, clips, selected, generation = 0, loading, bounds, drawBox = null, lastDrawing = null;
 let lastTime = 0, nativeX, nativeY, lastHit = null, savedBond = 0;
+let nextHitRefresh = 0;
 let menuOpen = false, bubbleTimer, stopped = false;
 const canvas = $("#sprite"), ctx = canvas.getContext("2d", { willReadFrequently: true });
 const t = key => content[language]?.[key] || `[${key}]`;
@@ -170,8 +171,15 @@ function receivePointer(x, y, localX, localY, buttons) {
   overPet = !onBar && !engine.press && !menuOpen && (!!zone || (chatOpen && inToolbar));
   scheduleChat();
   $("#pet").dataset.hover = String(hovering);
-  if (desktop && hovering !== lastHit) { lastHit = hovering; bridge.hit(hovering); }
-  if (engine.state === "sleep") $("#pet").dataset.zone = zone ? "body" : "";
+  // Native click-through can change while the pet naps without a system resume.
+  // Retry only over the pet or its controls, never during a captured drag.
+  if (desktop && (hovering !== lastHit ||
+      (hovering && !engine.press && performance.now() >= nextHitRefresh))) {
+    lastHit = hovering;
+    nextHitRefresh = performance.now() + 350;
+    bridge.hit(hovering);
+  }
+  if (engine.state === "sleep" && zone === "cheek") $("#pet").dataset.zone = "body";
 }
 function setAim(value) {
   aiming = value;

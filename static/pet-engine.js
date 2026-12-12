@@ -164,10 +164,11 @@
         }
         if (this.press.zone === "cheek" && (distance >= 4 || this.clock - this.press.time >= 250) && this.state !== "pinch") this.react("pinch");
       }
-      if (zone !== "head" || this.state === "sleep" || ["drag", "fall", "pinch"].includes(this.state)) {
+      if (zone !== "head" || ["drag", "fall", "pinch"].includes(this.state)) {
         this.lastStroke = null;
         this.strokeDistance = 0;
         this.reversals = 0;
+        this.strokeDirection = 0;
         return;
       }
       if (this.lastStroke && this.clock - this.lastStroke.time < 700) {
