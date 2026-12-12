@@ -198,9 +198,14 @@ async function run(dataDirectory) {
       positionChat();
     }
   });
+  let maskingPet = false;
+  function syncMouseInput() {
+    petWindow.setIgnoreMouseEvents(maskingPet || !interactive, { forward: true });
+  }
   ipcMain.on("pet:hit", (event, value) => {
     if (!validSender(event) || typeof value !== "boolean" || value === interactive) return;
-    interactive = value; petWindow.setIgnoreMouseEvents(!value, { forward: true });
+    interactive = value;
+    if (!maskingPet) syncMouseInput();
   });
   ipcMain.on("pet:visible", (event, value) => {
     if (!validSender(event) || typeof value !== "boolean") return;
@@ -214,13 +219,17 @@ async function run(dataDirectory) {
   async function captureScreen(point = null) {
     if (!ownedWindow(petWindow) || capturing) return null;
     const revision = chatRevision;
+    let mask;
     capturing = true;
     try {
       const display = point ? screen.getDisplayNearestPoint(point) : screen.getDisplayMatching(petWindow.getBounds());
       const { width, height } = display.bounds;
       const scale = Math.min(display.scaleFactor, (point ? 3840 : 1920) / Math.max(width, height));
-      if (point && !testing) {
-        petWindow.hide();
+      if (point) {
+        // Keep the native input surface alive while the selection is captured.
+        maskingPet = true;
+        syncMouseInput();
+        mask = await petWindow.webContents.insertCSS("body { opacity: 0 !important }");
         // Allow the compositor to remove Yuki from the underlying text.
         await new Promise(resolve => setTimeout(resolve, 80));
         if (revision !== chatRevision || !ownedWindow(petWindow)) return null;
@@ -248,8 +257,14 @@ async function run(dataDirectory) {
     } catch {
       return null;
     } finally {
-      capturing = false;
-      if (point && !testing && selectedVisible && ownedWindow(petWindow)) petWindow.showInactive();
+      try {
+        if (mask && ownedWindow(petWindow)) await petWindow.webContents.removeInsertedCSS(mask);
+      } finally {
+        capturing = maskingPet = false;
+        // The cursor may have moved during capture, or stayed over Yuki without
+        // generating another hit transition. Apply the latest hit in either case.
+        if (point && ownedWindow(petWindow)) syncMouseInput();
+      }
     }
   }
   ipcMain.handle("chat:capture", async event => {
