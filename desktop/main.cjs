@@ -193,6 +193,11 @@ async function run(dataDirectory) {
     return { area: area(screen.getDisplayMatching(petWindow.getBounds())) };
   });
   let aboveBar = false;
+  function ensurePetLayer(overhang = aboveBar) {
+    if (overhang === aboveBar && petWindow.isAlwaysOnTop()) return;
+    aboveBar = overhang;
+    petWindow.setAlwaysOnTop(true, aboveBar ? "pop-up-menu" : "floating");
+  }
   ipcMain.on("pet:move", (event, value) => {
     if (!validSender(event) || !value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return;
     const display = area(screen.getDisplayNearestPoint({ x: Math.round(value.x + WIDTH / 2), y: Math.round(value.y + HEIGHT / 2) }));
@@ -202,10 +207,7 @@ async function run(dataDirectory) {
     pose = { seated: value.seated === true, sleeping: value.sleeping === true,
       placed: value.placed === true, paused: value.paused === true };
     const y = Math.round(clamp(value.y, display.top, floor + overhang));
-    if (aboveBar !== (y > floor)) {
-      aboveBar = y > floor;
-      petWindow.setAlwaysOnTop(true, aboveBar ? "pop-up-menu" : "floating");
-    }
+    if (gesture || aboveBar !== (y > floor)) ensurePetLayer(y > floor);
     const current = petWindow.getBounds();
     if (current.x !== x || current.y !== y) {
       petWindow.setPosition(x, y, false);
@@ -298,6 +300,12 @@ async function run(dataDirectory) {
   }
   ipcMain.on("pet:hit", (event, value, pressed) => {
     if (!validSender(event) || typeof value !== "boolean") return;
+    // Reassert stacking on pickup and release, even without a taskbar crossing.
+    // Raise once without activating the window or interrupting pointer capture.
+    if (gesture !== (pressed === true)) {
+      ensurePetLayer();
+      if (pressed === true && petWindow.isVisible()) petWindow.moveTop();
+    }
     gesture = pressed === true;
     interactive = value;
     if (!maskingPet) syncMouseInput();
@@ -315,7 +323,7 @@ async function run(dataDirectory) {
   async function captureScreen(point = null) {
     if (!ownedWindow(petWindow) || capturing) return null;
     const revision = chatRevision;
-    let mask;
+    let mask, captureTimer;
     capturing = true;
     try {
       const display = point ? screen.getDisplayNearestPoint(point) : screen.getDisplayMatching(petWindow.getBounds());
@@ -331,10 +339,15 @@ async function run(dataDirectory) {
         if (revision !== chatRevision || !ownedWindow(petWindow)) return null;
       }
       // Test fixtures never enumerate or capture actual desktop sources.
-      const sources = testing
-        ? [{ display_id: "other" }, { display_id: String(display.id), thumbnail: await petWindow.webContents.capturePage() }]
-        : await desktopCapturer.getSources({ types: ["screen"],
+      const request = testing
+        ? petWindow.webContents.capturePage().then(thumbnail => [{ display_id: "other" }, { display_id: String(display.id), thumbnail }])
+        : desktopCapturer.getSources({ types: ["screen"],
             thumbnailSize: { width: Math.round(width * scale), height: Math.round(height * scale) } });
+      // Focus hides the pet during capture. Discard late results and always
+      // unmask it if the desktop compositor stops answering.
+      const sources = point ? await Promise.race([request, new Promise(resolve => {
+        captureTimer = setTimeout(() => resolve([]), 3000);
+      })]) : await request;
       let image = sources.find(source => source.display_id === String(display.id))?.thumbnail;
       if (revision !== chatRevision || !image || image.isEmpty()) return null;
       let focus;
@@ -353,6 +366,7 @@ async function run(dataDirectory) {
     } catch {
       return null;
     } finally {
+      clearTimeout(captureTimer);
       try {
         if (mask && ownedWindow(petWindow)) await petWindow.webContents.removeInsertedCSS(mask);
       } finally {
