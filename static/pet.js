@@ -12,6 +12,7 @@ let content = {}, language = "en";
 let engine, clips, selected, generation = 0, loading, bounds, drawBox = null, lastDrawing = null;
 let lastTime = 0, nativeX, nativeY, lastHit = null, savedBond = 0;
 let nextHitRefresh = 0;
+let lastPress = false, nativePose;
 let menuOpen = false, bubbleTimer, stopped = false;
 const canvas = $("#sprite"), ctx = canvas.getContext("2d", { willReadFrequently: true });
 const t = key => content[language]?.[key] || `[${key}]`;
@@ -173,11 +174,12 @@ function receivePointer(x, y, localX, localY, buttons) {
   $("#pet").dataset.hover = String(hovering);
   // Native click-through can change while the pet naps without a system resume.
   // Retry only over the pet or its controls, never during a captured drag.
-  if (desktop && (hovering !== lastHit ||
+  if (desktop && (hovering !== lastHit || !!engine.press !== lastPress ||
       (hovering && !engine.press && performance.now() >= nextHitRefresh))) {
     lastHit = hovering;
+    lastPress = !!engine.press;
     nextHitRefresh = performance.now() + 350;
-    bridge.hit(hovering);
+    bridge.hit(hovering, lastPress);
   }
   if (engine.state === "sleep" && zone === "cheek") $("#pet").dataset.zone = "body";
 }
@@ -197,6 +199,10 @@ function grabPet(event) {
   dragOrigin = { pointerId: event.pointerId, x: engine.x, y: engine.y, bounds, placed: engine.placed, seated: engine.state === "sit" };
   setAim(desktop && (useHandle || (event.ctrlKey && !event.shiftKey)));
   engine.pointerDown(engine.x + point.x, engine.displayY + point.y, zone);
+  if (desktop) {
+    lastHit = lastPress = true;
+    bridge.hit(true, true);
+  }
 }
 canvas.addEventListener("pointerdown", grabPet);
 if (desktop) $("#inspect").addEventListener("pointerdown", grabPet);
@@ -219,7 +225,13 @@ function restoreDragOrigin() {
   engine.lastTouch = engine.clock;
   nativeX = Math.round(engine.x);
   nativeY = Math.round(engine.displayY);
-  bridge.move(nativeX, nativeY, engine.state === "sit");
+  bridge.move(nativeX, nativeY, engine.state === "sit", false, engine.placed, engine.paused);
+}
+function endPress() {
+  if (desktop && lastPress) {
+    lastPress = false;
+    bridge.hit(lastHit === true, false);
+  }
 }
 function release(event) {
   const cancelled = event.type === "pointercancel";
@@ -235,6 +247,7 @@ function release(event) {
       chatHeld = chatOpen = engine.chatting = true;
     }
   } else engine?.pointerUp(cancelled, event.shiftKey);
+  endPress();
   useHandle = false;
   setAim(false);
   if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
@@ -246,6 +259,7 @@ canvas.addEventListener("lostpointercapture", () => {
     if (aiming) restoreDragOrigin();
     else engine.pointerUp(true);
   }
+  endPress();
   useHandle = false;
   setAim(false);
 });
@@ -296,8 +310,11 @@ function animate(time) {
       $("#pet").style.transform = `translate3d(${snapshot.x}px, ${snapshot.y}px, 0)`;
     } else {
       const x = Math.round(snapshot.x), y = Math.round(snapshot.y);
-      if (x !== nativeX || y !== nativeY) {
-        bridge.move(x, y, snapshot.state === "sit");
+      const seated = snapshot.state === "sit", sleeping = snapshot.state === "sleep";
+      const pose = [seated, sleeping, snapshot.placed, snapshot.paused].join("/");
+      if (x !== nativeX || y !== nativeY || pose !== nativePose) {
+        bridge.move(x, y, seated, sleeping, snapshot.placed, snapshot.paused);
+        nativePose = pose;
         nativeX = x; nativeY = y;
       }
     }
@@ -332,6 +349,20 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
       $("#inspect").title = t("petInspect");
       $("#inspect").setAttribute("aria-label", t("petInspect"));
       const initial = await bridge.init(); setBounds(initial.area);
+      bridge.onRestored(state => {
+        engine.x = state.x;
+        engine.placed = state.placed;
+        engine.y = state.placed ? state.y : engine.floor;
+        engine.setBounds(bounds);
+        engine.setPaused(state.paused);
+        $("#pause").textContent = t(state.paused ? "petResume" : "petPause");
+        if (state.seated) engine.sit();
+        else if (state.sleeping) engine.sleep();
+        chatOpen = engine.chatting = state.chatOpen;
+        chatHeld = state.chatHeld;
+        lastHit = nativePose = null;
+        draw(engine.snapshot());
+      });
       bridge.onChat(data => {
         if (data.dismiss) hideChat();
         else if ("action" in data) engine?.setChatAction(data.action, data.length);
@@ -345,6 +376,7 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
       });
       bridge.onCancelGesture(() => {
         lastHit = null;
+        lastPress = false;
         if (engine?.press && dragOrigin) restoreDragOrigin();
         useHandle = false;
         setAim(false);

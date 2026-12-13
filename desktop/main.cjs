@@ -28,7 +28,9 @@ async function run(dataDirectory) {
   let chatWindow, chatId, chatLoaded = false, chatHeight = 74, chatWidth = 312;
   let capturing = false, chatRevision = 0, queuedRegion = null;
   let flightWindow, flightReady, flightRect, flightSequence = 0, lastFlightCursor;
-  let selectedVisible = false, interactive = false;
+  let selectedVisible = false, interactive = false, chatHeld = false;
+  let replacement, replaceTimer, replacementTimeout, wakeTimer;
+  let pose = {}, gesture = false;
   const readiness = path.join(dataDirectory, "desktop-ready.json");
   const python = option("--python") || process.env.HERMES_PYTHON || "python";
   function area(display) {
@@ -38,8 +40,8 @@ async function run(dataDirectory) {
       overhang: clamp(bottom, 0, MAX_OVERHANG) };
   }
   function ownedWindow(window) { return window && !window.isDestroyed(); }
-  function validSender(event) {
-    return ownedWindow(petWindow) && event.sender === petWindow.webContents && event.senderFrame === petWindow.webContents.mainFrame && event.senderFrame.url.startsWith(`${new URL(localURL).origin}/pet`);
+  function validSender(event, win = petWindow) {
+    return ownedWindow(win) && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.startsWith(`${new URL(localURL).origin}/pet`);
   }
   function protect(window) {
     window.webContents.setWindowOpenHandler(({ url }) => {
@@ -107,6 +109,7 @@ async function run(dataDirectory) {
   }
   function toggleChat(id, region = null) {
     chatRevision++;
+    if (!id || chatId !== id) chatHeld = false;
     chatId = id;
     queuedRegion = region;
     if (!id) {
@@ -169,18 +172,26 @@ async function run(dataDirectory) {
     backend.once("exit", code => { clearTimeout(timeout); reject(new Error(`Local service exited (${code}): ${errorOutput}`)); if (ownedWindow(petWindow)) app.quit(); });
   });
   const initial = area(screen.getPrimaryDisplay());
-  petWindow = new BrowserWindow({ width: WIDTH, height: HEIGHT,
-    x: Math.round(initial.left + (initial.width - WIDTH) * .5), y: initial.top + initial.height - HEIGHT,
-    transparent: true, frame: false, resizable: false, movable: false, skipTaskbar: true, alwaysOnTop: true,
-    focusable: false, show: false, hasShadow: false, backgroundColor: "#00000000", autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false,
-      sandbox: true, webSecurity: true, backgroundThrottling: false, ...(testing ? { offscreen: true } : {}) } });
-  petWindow.setAlwaysOnTop(true, "floating");
-  // The cursor timer already tracks hover through transparent areas.
-  petWindow.setIgnoreMouseEvents(true);
-  protect(petWindow);
+  function createPetWindow(x, y) {
+    const win = new BrowserWindow({ width: WIDTH, height: HEIGHT, x, y,
+      transparent: true, frame: false, resizable: false, movable: false, skipTaskbar: true, alwaysOnTop: true,
+      focusable: false, show: false, hasShadow: false, backgroundColor: "#00000000", autoHideMenuBar: true,
+      webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false,
+        sandbox: true, webSecurity: true, backgroundThrottling: false, ...(testing ? { offscreen: true } : {}) } });
+    win.setAlwaysOnTop(true, "floating");
+    win.setIgnoreMouseEvents(true);
+    protect(win);
+    win.once("closed", () => {
+      if (win === petWindow) closeCompanion();
+    });
+    return win;
+  }
+  petWindow = createPetWindow(Math.round(initial.left + (initial.width - WIDTH) * .5), initial.top + initial.height - HEIGHT);
   const petURL = new URL(localURL); petURL.pathname = "/pet";
-  ipcMain.handle("pet:init", event => { if (!validSender(event)) throw new Error("Invalid sender"); return { area: area(screen.getDisplayMatching(petWindow.getBounds())) }; });
+  ipcMain.handle("pet:init", event => {
+    if (!validSender(event) && !(replacement && validSender(event, replacement))) throw new Error("Invalid sender");
+    return { area: area(screen.getDisplayMatching(petWindow.getBounds())) };
+  });
   let aboveBar = false;
   ipcMain.on("pet:move", (event, value) => {
     if (!validSender(event) || !value || !Number.isFinite(value.x) || !Number.isFinite(value.y)) return;
@@ -188,6 +199,8 @@ async function run(dataDirectory) {
     const x = Math.round(clamp(value.x, display.left, display.left + display.width - WIDTH));
     const floor = display.top + display.height - HEIGHT;
     const overhang = value.seated === true ? display.overhang : 0;
+    pose = { seated: value.seated === true, sleeping: value.sleeping === true,
+      placed: value.placed === true, paused: value.paused === true };
     const y = Math.round(clamp(value.y, display.top, floor + overhang));
     if (aboveBar !== (y > floor)) {
       aboveBar = y > floor;
@@ -203,9 +216,46 @@ async function run(dataDirectory) {
   function syncMouseInput() {
     petWindow.setIgnoreMouseEvents(maskingPet || !interactive);
   }
-  let wakeTimer;
   function cancelGesture() {
+    gesture = false;
     if (ownedWindow(petWindow)) petWindow.webContents.send("pet:cancel-gesture");
+  }
+  function discardReplacement() {
+    clearTimeout(replacementTimeout);
+    if (ownedWindow(replacement)) replacement.destroy();
+    replacement = null;
+  }
+  // On Windows a resumed layered window can stop delivering clicks even
+  // after its click-through flag has been cleared. Keep the original alive
+  // until another native surface has loaded and drawn Yuki successfully.
+  function queueReplacement() {
+    clearTimeout(replaceTimer);
+    discardReplacement();
+    replaceTimer = setTimeout(() => {
+      if (!ownedWindow(petWindow) || !selectedVisible) return;
+      if (gesture || capturing) return queueReplacement();
+      const { x, y } = petWindow.getBounds();
+      const next = replacement = createPetWindow(x, y);
+      replacementTimeout = setTimeout(discardReplacement, 20000);
+      next.loadURL(petURL.href).catch(() => {
+        if (next === replacement) discardReplacement();
+      });
+    }, 1250);
+  }
+  function swapPet() {
+    if (gesture || capturing) return queueReplacement();
+    clearTimeout(replacementTimeout);
+    const previous = petWindow;
+    const { x, y } = previous.getBounds();
+    petWindow = replacement;
+    replacement = null;
+    petWindow.setPosition(x, y, false);
+    petWindow.setAlwaysOnTop(true, aboveBar ? "pop-up-menu" : "floating");
+    petWindow.webContents.send("pet:restored", { ...pose, x, y, chatOpen: !!chatId, chatHeld });
+    syncMouseInput();
+    if (!testing) petWindow.showInactive();
+    previous.destroy();
+    positionChat();
   }
   function restoreInput() {
     if (!ownedWindow(petWindow)) return;
@@ -220,23 +270,40 @@ async function run(dataDirectory) {
       if (ownedWindow(petWindow)) syncMouseInput();
     }, 1000);
   }
-  powerMonitor.on("suspend", cancelGesture);
+  let lastTick = Date.now();
+  function resumePet() {
+    lastTick = Date.now();
+    restoreInput();
+    if (process.platform === "win32") queueReplacement();
+  }
+  function suspendPet() {
+    clearTimeout(replaceTimer);
+    discardReplacement();
+    cancelGesture();
+  }
+  powerMonitor.on("suspend", suspendPet);
   powerMonitor.on("lock-screen", cancelGesture);
-  powerMonitor.on("resume", restoreInput);
-  powerMonitor.on("unlock-screen", restoreInput);
-  petWindow.once("closed", () => {
+  powerMonitor.on("resume", resumePet);
+  powerMonitor.on("unlock-screen", resumePet);
+  function closeCompanion() {
+    clearTimeout(replaceTimer);
+    discardReplacement();
     clearTimeout(wakeTimer);
-    powerMonitor.off("suspend", cancelGesture);
+    powerMonitor.off("suspend", suspendPet);
     powerMonitor.off("lock-screen", cancelGesture);
-    powerMonitor.off("resume", restoreInput);
-    powerMonitor.off("unlock-screen", restoreInput);
-  });
-  ipcMain.on("pet:hit", (event, value) => {
+    powerMonitor.off("resume", resumePet);
+    powerMonitor.off("unlock-screen", resumePet);
+    if (ownedWindow(chatWindow)) chatWindow.destroy();
+    if (ownedWindow(flightWindow)) flightWindow.destroy();
+  }
+  ipcMain.on("pet:hit", (event, value, pressed) => {
     if (!validSender(event) || typeof value !== "boolean") return;
+    gesture = pressed === true;
     interactive = value;
     if (!maskingPet) syncMouseInput();
   });
   ipcMain.on("pet:visible", (event, value) => {
+    if (replacement && validSender(event, replacement) && value === true) return swapPet();
     if (!validSender(event) || typeof value !== "boolean") return;
     selectedVisible = value;
     if (!testing && value) petWindow.showInactive();
@@ -330,20 +397,22 @@ async function run(dataDirectory) {
       petWindow.webContents.send("pet:chat-state", { action, length });
   });
   ipcMain.on("chat:hold", (event, hold) => {
-    if (chatSender(event) && chatId && ownedWindow(petWindow) && typeof hold === "boolean")
+    if (chatSender(event) && chatId && ownedWindow(petWindow) && typeof hold === "boolean") {
+      chatHeld = hold;
       petWindow.webContents.send("pet:chat-state", { hold });
+    }
   });
   ipcMain.on("chat:dismiss", event => {
     if (chatSender(event) && ownedWindow(petWindow)) petWindow.webContents.send("pet:chat-state", { dismiss: true });
-  });
-  petWindow.on("closed", () => {
-    if (ownedWindow(chatWindow)) chatWindow.destroy();
-    if (ownedWindow(flightWindow)) flightWindow.destroy();
   });
   ipcMain.on("pet:quit", event => { if (validSender(event)) app.quit(); });
   await petWindow.loadURL(petURL.href);
   if (!testing) cursorTimer = setInterval(() => {
     if (!ownedWindow(petWindow)) return;
+    // Some Windows hibernations skip Electron's resume event.
+    const now = Date.now();
+    if (now - lastTick > 30000) resumePet();
+    lastTick = now;
     const cursor = screen.getCursorScreenPoint(), window = petWindow.getBounds();
     if (flightRect && (lastFlightCursor?.x !== cursor.x || lastFlightCursor?.y !== cursor.y)) {
       const x = cursor.x - flightRect.x, y = cursor.y - flightRect.y;

@@ -29,8 +29,10 @@ contextBridge.exposeInMainWorld("desktopPet", Object.freeze({
     return true;
   },
   init: () => ipcRenderer.invoke("pet:init"),
-  move: (x, y, seated = false) => ipcRenderer.send("pet:move", { x, y, seated }),
-  hit: active => ipcRenderer.send("pet:hit", active),
+  move: (x, y, seated = false, sleeping = false, placed = false, paused = false) =>
+    ipcRenderer.send("pet:move", { x, y, seated, sleeping, placed, paused }),
+  hit: (active, pressed = false) => ipcRenderer.send("pet:hit", active, pressed),
+  onRestored: callback => ipcRenderer.on("pet:restored", (_event, state) => callback(state)),
   visible: active => ipcRenderer.send("pet:visible", active),
   chat: id => ipcRenderer.send("pet:chat", id),
   onChat: callback => ipcRenderer.on("pet:chat-state", (_event, data) => callback(data)),
