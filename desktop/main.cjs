@@ -227,13 +227,14 @@ async function run(dataDirectory) {
     if (ownedWindow(replacement)) replacement.destroy();
     replacement = null;
   }
-  // On Windows a resumed layered window can stop delivering clicks even
+  // On Windows an idle or resumed window can stop delivering clicks even
   // after its click-through flag has been cleared. Keep the original alive
   // until another native surface has loaded and drawn Yuki successfully.
-  function queueReplacement() {
+  function queueReplacement(delay = 1250) {
     clearTimeout(replaceTimer);
     discardReplacement();
     replaceTimer = setTimeout(() => {
+      replaceTimer = null;
       if (!ownedWindow(petWindow) || !selectedVisible) return;
       if (gesture || capturing) return queueReplacement();
       const { x, y } = petWindow.getBounds();
@@ -242,7 +243,7 @@ async function run(dataDirectory) {
       next.loadURL(petURL.href).catch(() => {
         if (next === replacement) discardReplacement();
       });
-    }, 1250);
+    }, delay);
   }
   function swapPet() {
     if (gesture || capturing) return queueReplacement();
@@ -280,6 +281,7 @@ async function run(dataDirectory) {
   }
   function suspendPet() {
     clearTimeout(replaceTimer);
+    replaceTimer = null;
     discardReplacement();
     cancelGesture();
   }
@@ -298,6 +300,14 @@ async function run(dataDirectory) {
     if (ownedWindow(chatWindow)) chatWindow.destroy();
     if (ownedWindow(flightWindow)) flightWindow.destroy();
   }
+  let retryInputAfter = 0;
+  ipcMain.on("pet:input-stalled", event => {
+    if (process.platform !== "win32" || !validSender(event) || !selectedVisible ||
+        !interactive || gesture || capturing || replacement || replaceTimer ||
+        Date.now() < retryInputAfter) return;
+    retryInputAfter = Date.now() + 30000;
+    queueReplacement(0);
+  });
   ipcMain.on("pet:hit", (event, value, pressed) => {
     if (!validSender(event) || typeof value !== "boolean") return;
     // Reassert stacking on pickup and release, even without a taskbar crossing.
