@@ -15,6 +15,7 @@ import webbrowser
 from .store import Store
 from .research import Research
 from .chat import MAX_SCREEN_LENGTH, PetChat
+from .history import HistoryUnavailable
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -121,12 +122,17 @@ class PetServer:
                               "/api/cancel": server.store.cancel,
                               "/api/pet/chat": server.chat.ask,
                               "/api/pet/chat/stop": server.chat.cancel,
+                              "/api/pet/memory": server.store.pet_memory,
+                              "/api/pet/memory/save": server.store.configure_memory,
+                              "/api/pet/memory/clear": server.store.clear_chat,
                               "/api/pet/event": server.store.pet_event}
                     operation = routes.get(urlsplit(self.path).path)
                     if operation is None:
                         self.reply(404, {"error": "Not found."})
                         return
                     self.reply(200, operation(**payload))
+                except HistoryUnavailable:
+                    self.reply(200, {"error": "chatSyncError"})
                 except (ValueError, TypeError, UnicodeError) as exc:
                     self.reply(400, {"error": str(exc)})
                 except (OSError, sqlite3.Error):

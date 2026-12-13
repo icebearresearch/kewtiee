@@ -19,7 +19,42 @@ body.chat-window { margin:0; overflow:hidden; background:transparent }
 }
 .pet-chat form { padding:6px 7px 6px 16px; align-items:flex-end }
 .chat-window .pet-chat form { padding-left:8px; flex-wrap:wrap }
-.chat-window .pet-chat textarea { flex-basis:140px }
+.chat-window .pet-chat form textarea { flex-basis:140px }
+.pet-chat .chat-memory { width:26px; height:32px; color:var(--chat-accent) }
+.memory-panel,.memory-error { background:#fffeff; border:1px solid var(--edge); border-radius:20px;
+  padding:13px 16px; font:13px/1.4 "Segoe UI",sans-serif }
+.memory-panel { position:relative; max-height:370px; overflow:auto; scrollbar-width:thin;
+  background:linear-gradient(155deg,var(--chat-wash),#fff 36%) }
+.memory-title,.memory-bond,.memory-actions,.memory-option { display:flex; align-items:center; gap:7px }
+.memory-title { font-size:16px; justify-content:space-between }
+.memory-bond { margin:5px 0 13px; color:#625b7f; font-size:12px }
+.memory-bond b { color:#bd537c; letter-spacing:2px; margin-left:auto; font-size:15px }
+.memory-bond output { font-variant-numeric:tabular-nums }
+.memory-panel label { display:flex; font-weight:600; cursor:pointer }
+.memory-panel label:first-of-type { flex-direction:column }
+.pet-chat .memory-panel textarea { background:white; border:1px solid var(--edge); border-radius:10px; padding:7px 9px;
+  margin:5px 0 11px; flex:none; width:100%; font-weight:400; line-height:17px }
+.memory-panel textarea:focus { box-shadow:0 0 0 2px var(--chat-wash); border-color:var(--chat-accent) }
+.memory-option input { margin:0; width:15px; height:15px; accent-color:var(--chat-accent) }
+.memory-sync { margin-top:7px }
+.memory-session { font-size:12px; background:var(--chat-wash); padding:5px 8px; border-radius:8px;
+  margin:5px 0; overflow-wrap:anywhere; user-select:all; color:#4a4373 }
+.memory-search { width:100%; margin:4px 0 9px; padding:6px 10px; border:1px solid var(--edge);
+  border-radius:12px; font:inherit; background:white; color:inherit }
+.memory-panel .memory-more { width:100%; font-size:12px; border-radius:12px; background:var(--chat-wash) }
+.pet-chat:has(.memory-error:not([hidden])) .memory-panel { max-height:294px }
+.memory-info,.memory-warning { font-size:12px; color:#645f74; margin:5px 0 }
+.memory-warning,.memory-error { color:#943c52 }
+.memory-panel details { margin:0 0 9px }
+.memory-panel summary { cursor:pointer; padding:4px 0; color:#534780; font-weight:600 }
+.memory-list { white-space:pre-wrap; overflow-wrap:anywhere }
+.memory-list p { margin:2px 0 10px }
+.memory-actions { margin-top:4px; position:sticky; bottom:-13px; background:white; padding:6px 0 10px; margin-bottom:-10px;
+  box-shadow:0 -4px 6px #fff }
+.pet-chat button[data-confirm] { width:auto; color:#963550; font-size:13px; border-radius:14px; padding:0 7px }
+.memory-actions button { width:auto; border-radius:16px; padding:0 12px; font-size:13px; height:30px }
+.memory-actions .memory-save { margin-left:auto; background:#645c94; color:white; font-weight:600 }
+.memory-actions .memory-clear { color:#943c52; padding-left:3px }
 .pet-chat .chat-screen { width:32px; height:32px }
 .pet-chat .chat-screen:disabled { animation:chat-wave .5s ease-in-out infinite alternate }
 .chat-attachment { flex-basis:100%; display:flex; align-items:flex-start; gap:4px; padding:4px 4px 0 }

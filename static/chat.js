@@ -13,9 +13,30 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
         <button type="button" class="chat-remove">×</button>
       </div>
       <button class="chat-screen" type="button" hidden><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="2" y="3" width="16" height="11" rx="2"/><path d="M10 14v3M6 17h8"/></svg></button>
+      <button class="chat-memory" type="button"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"><path d="M10 5Q6 2 1.8 4v12Q6 14 10 17Q14 14 18.2 16V4Q14 2 10 5v12"/></svg></button>
       <textarea rows="1" maxlength="800" required></textarea>
       <button class="chat-send" type="submit"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14V2M2 8l6-6 6 6"/></svg></button>
     </form>
+    <section class="memory-panel" hidden>
+      <div class="memory-title"><strong data-label="chatMemory"></strong><button class="memory-back" type="button">×</button></div>
+      <div class="memory-bond"><span data-label="petBond"></span><b></b><output></output></div>
+      <details hidden><summary data-label="chatRecent"></summary>
+        <input class="memory-search" type="search" maxlength="120" autocomplete="off">
+        <div class="memory-list"></div>
+        <button class="memory-more" type="button" data-label="chatMore" hidden></button>
+      </details>
+      <label><span data-label="chatNote"></span><textarea rows="3" maxlength="500"></textarea></label>
+      <label class="memory-option"><input type="checkbox"><span data-label="chatRecall"></span></label>
+      <label class="memory-option memory-sync"><input type="checkbox"><span data-label="chatSync"></span></label>
+      <p class="memory-session" hidden></p>
+      <p class="memory-info" data-label="chatPrivacy"></p>
+      <p class="memory-info memory-share" data-label="chatSyncInfo" hidden></p>
+      <p class="memory-warning" data-label="chatForget" hidden></p>
+      <div class="memory-actions">
+        <button class="memory-clear" type="button" data-label="chatClear"></button>
+        <button class="memory-save" type="button" data-label="chatSave"></button>
+      </div>
+    </section>
     <div class="chat-thinking" role="status" hidden><i></i><i></i><i></i>
       <button class="chat-stop" type="button">■</button></div>
     <div class="chat-speech" hidden>
@@ -26,20 +47,28 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
         <button class="chat-again" type="button">↩</button>
         <button class="chat-close" type="button">×</button>
       </div>
-    </div>`;
+    </div>
+    <div class="memory-error" role="alert" hidden></div>`;
   document.body.append(panel);
   const find = selector => panel.querySelector(selector);
-  const log = find(".chat-log"), input = find("textarea"), submit = find(".chat-send");
+  const log = find(".chat-log"), input = find("form textarea"), submit = find(".chat-send");
   const chats = new Map();
   const monitor = find(".chat-screen"), attachment = find(".chat-attachment");
   const canvas = find("canvas"), captureError = find(".chat-screen-error");
   monitor.hidden = !capture;
   let screenshot = null, focusPoint = null, captureRevision = 0;
   let current, language, linger;
+  const memoryPanel = find(".memory-panel"), note = find(".memory-panel textarea");
+  const recall = find(".memory-option input"), save = find(".memory-save"), clear = find(".memory-clear");
+  const error = find(".memory-error"), book = find(".chat-memory");
+  const sync = find(".memory-sync input"), session = find(".memory-session");
+  const search = find(".memory-search"), more = find(".memory-more"), list = find(".memory-list");
+  let searchTimer, searchRevision = 0, shown = 0;
+  let memory, memoryRequest = 0;
 
   function stay() {
     const editing = document.activeElement === input && document.hasFocus();
-    hold(!panel.hidden && (!!current?.pending || editing || monitor.disabled || !!linger));
+    hold(!panel.hidden && (!!current?.pending || editing || monitor.disabled || !memoryPanel.hidden || !!linger));
   }
   function measure() {
     if (!panel.hidden) resize(panel.offsetHeight, panel.offsetWidth);
@@ -54,6 +83,7 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
     screenshot = null;
     focusPoint = null;
     monitor.hidden = !capture;
+    book.hidden = false;
     canvas.classList.remove("region");
     monitor.disabled = false;
     attachment.hidden = captureError.hidden = true;
@@ -71,6 +101,7 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
   async function attachScreen(region) {
     discardScreen();
     // Replacing a region with the entire display requires removing it first.
+    book.hidden = true;
     monitor.hidden = !!region;
     const revision = captureRevision;
     monitor.disabled = true;
@@ -124,6 +155,9 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
     clearTimeout(linger);
     linger = null;
     panel.dataset.mode = mode;
+    error.hidden = true;
+    memoryPanel.hidden = mode !== "memory";
+    if (memoryPanel.hidden) releaseMemory();
     animatePet(mode === "thinking" ? "thinking" : replyLength ? "speaking" : null, replyLength);
     find("form").hidden = mode !== "input";
     find(".chat-thinking").hidden = mode !== "thinking";
@@ -184,7 +218,9 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
       else {
         turn.reply = result.reply;
         turn.sources = result.sources;
-        if (!turn.withScreen) chat.turns.push(turn);
+        if (!turn.withScreen) chat.shared = !!result.synced;
+        if (result.sharedHistory) chat.turns = [];
+        else if (!turn.withScreen) chat.turns.push(turn);
         if (chat.turns.length > 12) chat.turns.shift();
       }
     } catch { turn.error = "requestError"; }
@@ -212,13 +248,176 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
     try { await send("pet/chat/stop", { request_id: chat.pending }); }
     catch { chat.stopping = false; if (chat === current) find(".chat-stop").disabled = false; }
   };
-  find(".chat-clear").onclick = () => {
-    current.turns = [];
-    current.conversation = crypto.randomUUID();
-    current.latest = null;
+  function resetChat(chat) {
+    chat.turns = [];
+    chat.conversation = crypto.randomUUID();
+    chat.latest = null;
+    chat.unread = false;
+  }
+  function releaseMemory() {
+    clearTimeout(searchTimer);
+    searchRevision++;
+    if (!memory) return;
+    memory = null;
+    note.value = "";
+    find(".memory-list").replaceChildren();
+  }
+  function backToChat() {
+    memoryRequest++;
     screenMode("input");
     input.focus();
+  }
+  function memoryError(key = "chatMemoryError") {
+    error.textContent = label(key);
+    error.hidden = false;
+    measure();
+  }
+  function memoryBusy(busy) {
+    for (const el of [note, recall, save, clear]) el.disabled = busy;
+    sync.disabled = busy || !!memory?.synced;
+  }
+  function syncOptions() {
+    find(".memory-sync").hidden = !memory.syncAvailable || !recall.checked;
+    find(".memory-share").hidden = memory.synced ? recall.checked : !(recall.checked && sync.checked);
+    find(".memory-info").hidden = memory.synced;
+    find(".memory-warning").hidden = memory.synced || recall.checked || !memory.turns.length;
+    find(".memory-sync span").textContent = label(memory.synced && !memory.syncError ? "chatSynced" : "chatSync");
+    session.hidden = !memory.synced;
+    session.textContent = memory.syncError ? label("chatSyncError") :
+      memory.session ? "hermes --resume " + memory.session : label("chatSyncPending");
+    clear.textContent = label(memory.synced ? "chatStart" : "chatClear");
+  }
+  function showMemory(data) {
+    memory = data;
+    current.shared = data.synced;
+    note.value = data.note;
+    recall.checked = data.enabled;
+    sync.checked = data.synced;
+    syncOptions();
+    const hearts = Math.floor(data.affection / 20);
+    find(".memory-bond b").textContent = "♥".repeat(hearts) + "♡".repeat(5 - hearts);
+    find(".memory-bond output").textContent = data.affection + "%";
+    const recent = find("details");
+    recent.open = false;
+    recent.hidden = !data.turns.length;
+    search.value = "";
+    search.placeholder = label("chatHistorySearch");
+    search.setAttribute("aria-label", search.placeholder);
+    renderTurns(data, false);
+    clear.hidden = !data.syncError && !data.turns.length && !current.turns.length;
+    memoryBusy(false);
+  }
+  function renderTurns(data, append) {
+    if (!append) { list.replaceChildren(); shown = 0; }
+    shown += data.turns.length;
+    more.hidden = !data.more;
+    more.disabled = false;
+    if (!shown) list.textContent = label("chatEmpty");
+    for (const turn of data.turns.slice().reverse()) {
+      const question = document.createElement("strong"), reply = document.createElement("p");
+      question.textContent = turn.question;
+      reply.textContent = turn.reply;
+      list.append(question, reply);
+    }
+  }
+  async function loadTurns(append, revision) {
+    if (!memory || revision !== searchRevision) return;
+    try {
+      const page = await send("pet/memory", { character_id: current.id, offset: append ? shown : 0, query: search.value });
+      if (!memory || revision !== searchRevision) return;
+      if (page.syncError) return memoryError("chatSyncError");
+      if (page.revision !== memory.revision) return memoryError("memoryChanged");
+      renderTurns(page, append);
+    } catch { if (revision === searchRevision) memoryError(); }
+    finally { if (revision === searchRevision) more.disabled = false; }
+  }
+  search.oninput = () => {
+    clearTimeout(searchTimer);
+    more.disabled = true;
+    searchTimer = setTimeout(loadTurns, 220, false, ++searchRevision);
   };
+  more.onclick = () => { more.disabled = true; loadTurns(true, ++searchRevision); };
+  book.onclick = async () => {
+    if (current.pending || monitor.disabled || screenshot) return;
+    const request = ++memoryRequest;
+    book.disabled = true;
+    try {
+      const data = await send("pet/memory", { character_id: current.id });
+      if (request !== memoryRequest || current.pending || monitor.disabled || screenshot) return;
+      showMemory(data);
+      screenMode("memory");
+      memoryPanel.scrollTop = 0;
+      find(".memory-back").focus({ preventScroll: true });
+    } catch { if (request === memoryRequest) memoryError(); }
+    finally { book.disabled = false; }
+  };
+  find(".memory-back").onclick = backToChat;
+  find(".memory-panel details").ontoggle = event => {
+    const recent = event.currentTarget;
+    if (recent.open) memoryPanel.scrollTop = recent.offsetTop - 6;
+  };
+  sync.onchange = recall.onchange = syncOptions;
+  save.onclick = async () => {
+    const chat = current, request = ++memoryRequest;
+    const enabled = recall.checked, previous = memory.enabled;
+    memoryBusy(true);
+    try {
+      const result = await send("pet/memory/save", { character_id: chat.id, note: note.value,
+        enabled, sync: enabled && sync.checked, revision: memory.revision });
+      if (result.saved && previous !== enabled) resetChat(chat);
+      if (request !== memoryRequest) return;
+      if (result.saved) backToChat();
+      else memoryError(result.error);
+    } catch { if (request === memoryRequest) memoryError(); }
+    finally { if (request === memoryRequest) memoryBusy(false); }
+  };
+  async function clearChat() {
+    const chat = current, request = ++memoryRequest;
+    memoryBusy(true);
+    find(".chat-clear").disabled = true;
+    try {
+      const result = await send("pet/memory/clear", { character_id: chat.id, revision: memory?.revision });
+      if (!result.cleared) {
+        if (request === memoryRequest) memoryError(result.error);
+        return;
+      }
+      resetChat(chat);
+      if (request !== memoryRequest) return;
+      if (memory && (memory.note !== note.value.trim() || memory.enabled !== recall.checked)) {
+        // Keep edits in the open notebook while clearing saved exchanges.
+        memory.turns = [];
+        memory.session = null;
+        memory.syncError = false;
+        searchRevision++;
+        syncOptions();
+        memory.revision = result.revision;
+        find(".memory-list").replaceChildren();
+        find("details").hidden = clear.hidden = find(".memory-warning").hidden = true;
+      } else backToChat();
+    } catch { if (request === memoryRequest) memoryError(); }
+    finally {
+      find(".chat-clear").disabled = false;
+      if (request === memoryRequest) memoryBusy(false);
+    }
+  }
+  for (const button of [clear, find(".chat-clear")]) {
+    const normal = button.textContent;
+    const reset = () => {
+      delete button.dataset.confirm;
+      if (error.textContent === label("chatSyncReset")) error.hidden = true;
+      button.textContent = button === clear ? label(memory?.synced ? "chatStart" : "chatClear") : normal;
+    };
+    button.onclick = () => {
+      if (button.dataset.confirm) {
+        reset();
+        return clearChat();
+      }
+      button.dataset.confirm = "true";
+      if (memory?.synced || (button !== clear && current.shared)) memoryError("chatSyncReset");
+      button.textContent = label("chatMemoryConfirm");
+    };
+    button.onblur = reset;
+  }
   find(".chat-again").onclick = () => { screenMode("input"); input.focus(); };
   find(".chat-retry").onclick = () => {
     if (!current.latest.withScreen) return ask(current.latest.question);
@@ -228,6 +427,10 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
   };
   find(".chat-close").onclick = dismiss;
   panel.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !event.isComposing && !memoryPanel.hidden) {
+      event.preventDefault();
+      return backToChat();
+    }
     if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); dismiss(); }
   });
   panel.addEventListener("focusin", stay);
@@ -238,6 +441,7 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
   return {
     panel,
     open(character, lang, region) {
+      memoryRequest++;
       discardScreen();
       language = lang;
       if (!chats.has(character.id)) chats.set(character.id, {
@@ -248,13 +452,16 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
       panel.style.setProperty("--chat-wash", character.wash);
       panel.setAttribute("aria-label", character.name);
       for (const [name, key] of Object.entries({ send: "chatSend", stop: "cancel", close: "petClose",
-        screen: "chatScreen", remove: "chatRemoveScreen",
+        screen: "chatScreen", remove: "chatRemoveScreen", memory: "chatMemory",
         clear: "chatClear", again: "chatReply", retry: "retry", thinking: "chatThinking" })) {
         const node = find(".chat-" + name);
         node.title = label(key);
         node.setAttribute("aria-label", label(key));
       }
       input.placeholder = label("chatMessage");
+      for (const el of memoryPanel.querySelectorAll("[data-label]")) el.textContent = label(el.dataset.label);
+      note.placeholder = label("chatNoteHint");
+      find(".memory-back").setAttribute("aria-label", label("petClose"));
       input.setAttribute("aria-label", input.placeholder);
       panel.hidden = false;
       if (current.pending) screenMode("thinking");
@@ -267,6 +474,8 @@ function createPetChat({ send, hold, dismiss, label, resize, float, animatePet, 
       else screenMode("input");
     },
     hide() {
+      memoryRequest++;
+      releaseMemory();
       discardScreen();
       clearTimeout(linger);
       linger = null;

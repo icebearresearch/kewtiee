@@ -10,6 +10,11 @@ import sqlite3
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+if __package__:
+    from . import history
+else:
+    import history
+
 
 CHARACTERS = json.loads(Path(__file__).with_name("characters.json").read_text(encoding="utf-8"))
 BY_ID = {character["id"]: character for character in CHARACTERS}
@@ -87,7 +92,26 @@ class Store:
                     id TEXT PRIMARY KEY, character_id TEXT NOT NULL, event TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pet_memory (
+                    character_id TEXT PRIMARY KEY,
+                    note TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0,
+                    turns TEXT NOT NULL DEFAULT '[]', revision INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS pet_sessions (
+                    character_id TEXT PRIMARY KEY, root TEXT
+                );
+                CREATE TABLE IF NOT EXISTS pet_turns (
+                    id INTEGER PRIMARY KEY, character_id TEXT NOT NULL,
+                    question TEXT NOT NULL, reply TEXT NOT NULL
+                );
             """)
+            # Import legacy rolling windows once. The transaction also empties
+            # the old slot so a restart cannot duplicate or resurrect a turn.
+            db.execute("BEGIN IMMEDIATE")
+            for character, turns in db.execute("SELECT character_id,turns FROM pet_memory WHERE turns!='[]'").fetchall():
+                db.executemany("INSERT INTO pet_turns(character_id,question,reply) VALUES (?,?,?)",
+                               [(character, t["question"], t["reply"]) for t in json.loads(turns)])
+                db.execute("UPDATE pet_memory SET turns='[]' WHERE character_id=?", (character,))
 
     @contextmanager
     def connection(self, write=False):
@@ -249,6 +273,118 @@ class Store:
                               (self.only, self.only, limit, offset)).fetchall()
         return {"postcards": [self.trip(row) for row in rows], "total": count,
                 "next_offset": offset + limit if offset + limit < count else None}
+
+    def _home(self):
+        directory = self.directory.resolve()
+        if directory.parent.name == "plugin-data" and directory.name == "kewtiee":
+            return directory.parent.parent
+        return None
+
+    def _local_turns(self, db, character_id):
+        for row in db.execute("SELECT question,reply FROM pet_turns WHERE character_id=? ORDER BY id DESC",
+                              (character_id,)):
+            yield dict(row)
+
+    def pet_memory(self, character_id, offset=0, query=""):
+        if type(offset) is not int or offset < 0:
+            raise ValueError("Invalid offset.")
+        query = text_value(query, "Search", 120, 0)
+        return self._read_memory(character_id, offset, query)
+
+    def chat_context(self, character_id, question):
+        return self._read_memory(character_id, 0, "", question)
+
+    def _read_memory(self, character_id, offset, query, question=None):
+        self.character(character_id)
+        def select(turns):
+            if question is not None:
+                return history.recall(turns, question), False
+            return history.page(turns, offset, query)
+
+        result = {"syncAvailable": self._home() is not None, "session": None}
+        with self.connection() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM pet_memory WHERE character_id=?", (character_id,)).fetchone()
+            link = db.execute("SELECT root FROM pet_sessions WHERE character_id=?", (character_id,)).fetchone()
+            result.update(enabled=bool(row and row["enabled"]), note=row["note"] if row else "",
+                          revision=row["revision"] if row else 0, synced=link is not None)
+            if link and link["root"]:
+                try:
+                    with history.hermes(self._home()) as native:
+                        target = history.tip(native, link["root"])
+                        result["session"] = target
+                        turns, more = select(history.transcript(native, target))
+                except history.HistoryUnavailable:
+                    if question is not None:
+                        raise
+                    result["syncError"] = True
+                    turns, more = [], False
+            else:
+                turns, more = select(self._local_turns(db, character_id))
+        return dict(result, turns=turns, more=more, affection=self.pet_profile(character_id)["affection"])
+
+    def configure_memory(self, character_id, enabled, note, revision, sync=False):
+        self.character(character_id)
+        if type(enabled) is not bool or type(revision) is not int or revision < 0:
+            raise ValueError("Invalid memory settings.")
+        note = text_value(note, "Note", 500, 0)
+        if type(sync) is not bool or (sync and (not enabled or not self._home() or character_id != ACTIVE_ID)):
+            raise ValueError("Invalid sync settings.")
+        with self.connection(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO pet_memory(character_id) VALUES (?)", (character_id,))
+            changed = db.execute("""UPDATE pet_memory SET note=?, enabled=?,
+                                  turns=CASE WHEN ? THEN turns ELSE '[]' END, revision=revision+1
+                                  WHERE character_id=? AND revision=?""",
+                                 (note, enabled, enabled, character_id, revision))
+            if not changed.rowcount:
+                return {"error": "memoryChanged"}
+            if not enabled:
+                db.execute("DELETE FROM pet_sessions WHERE character_id=?", (character_id,))
+                db.execute("DELETE FROM pet_turns WHERE character_id=?", (character_id,))
+            elif sync and not db.execute("SELECT 1 FROM pet_sessions WHERE character_id=?", (character_id,)).fetchone():
+                turns = list(self._local_turns(db, character_id))[::-1]
+                with history.hermes(self._home()) as native:
+                    root = history.create(native, turns)
+                db.execute("INSERT INTO pet_sessions VALUES (?,?)", (character_id, root))
+                db.execute("DELETE FROM pet_turns WHERE character_id=?", (character_id,))
+        return {"saved": True}
+
+    def clear_chat(self, character_id, revision=None):
+        self.character(character_id)
+        with self.connection(write=True) as db:
+            row = db.execute("SELECT revision FROM pet_memory WHERE character_id=?", (character_id,)).fetchone()
+            current = row["revision"] if row else 0
+            if revision is not None and (type(revision) is not int or current != revision):
+                return {"error": "memoryChanged"}
+            if row:
+                # Start fresh without deleting a conversation continued in Hermes.
+                db.execute("UPDATE pet_sessions SET root=NULL WHERE character_id=?", (character_id,))
+                db.execute("DELETE FROM pet_turns WHERE character_id=?", (character_id,))
+                db.execute("UPDATE pet_memory SET turns='[]', revision=revision+1 WHERE character_id=?",
+                           (character_id,))
+                current += 1
+        return {"cleared": True, "revision": current}
+
+    def remember_turn(self, character_id, revision, question, reply):
+        # Never persist history supplied by a client. A clear or settings change
+        # during generation invalidates the outstanding reply.
+        with self.connection(write=True) as db:
+            row = db.execute("SELECT 1 FROM pet_memory WHERE character_id=? AND enabled=1 AND revision=?",
+                             (character_id, revision)).fetchone()
+            if not row:
+                return
+            link = db.execute("SELECT root FROM pet_sessions WHERE character_id=?", (character_id,)).fetchone()
+            if link:
+                with history.hermes(self._home()) as native:
+                    turns = [{"question": question, "reply": reply}]
+                    if link["root"]:
+                        history.append(native, link["root"], turns)
+                    else:
+                        root = history.create(native, turns)
+                        db.execute("UPDATE pet_sessions SET root=? WHERE character_id=?", (root, character_id))
+            else:
+                db.execute("INSERT INTO pet_turns(character_id,question,reply) VALUES (?,?,?)",
+                           (character_id, question, reply))
 
     def pet_profile(self, character_id):
         self.character(character_id)

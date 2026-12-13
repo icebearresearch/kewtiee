@@ -1,4 +1,4 @@
-"""Ephemeral chat with the selected companion, separate from saved trips."""
+"""Companion chat with opt-in text recall and one-shot screen questions."""
 import base64
 import hmac
 import secrets
@@ -7,6 +7,7 @@ import time
 
 from .research import ERRORS, LIMIT, run_hermes
 from .store import source_url, text_value
+from .history import HistoryUnavailable
 
 MAX_SCREEN_LENGTH = 2 * 1024 * 1024  # base64 characters, 1.5 MiB JPEG
 
@@ -54,6 +55,7 @@ class PetChat:
                             "reply": text_value(turn.get("reply"), "Reply", 3000)})
         brief = {"mode": "chat", "topic": text_value(message, "Message", 800), "history": context,
                  "language": language, "companion_name": character["name"], "narration_style": character["voice"]}
+        memory = None
         if screen is not None:
             brief["screen"] = validate_screen(screen)
             brief["history"] = []
@@ -81,6 +83,12 @@ class PetChat:
                 raise TimeoutError
 
         try:
+            if screen is None:
+                memory = self.store.chat_context(character_id, brief["topic"])
+                brief["bond"] = memory["affection"] // 20
+                brief["note"] = memory["note"]
+                if memory["enabled"]:
+                    brief["history"] = memory["turns"]
             result = self.respond(brief, progress)
             progress(None)
             if "error" in result:
@@ -89,9 +97,17 @@ class PetChat:
             links = result["sources"]
             if not isinstance(links, list) or len(links) > 3:
                 raise ValueError("Invalid sources.")
-            return {"reply": text_value(result["reply"], "Reply", 3000),
-                    "sources": [{"title": text_value(item["title"], "Title", 200),
-                                 "url": source_url(item["url"])} for item in links]}
+            answer = {"reply": text_value(result["reply"], "Reply", 3000),
+                      "sources": [{"title": text_value(item["title"], "Title", 200),
+                                   "url": source_url(item["url"])} for item in links]}
+            if memory and memory["enabled"]:
+                self.store.remember_turn(character_id, memory["revision"], brief["topic"], answer["reply"])
+                answer["sharedHistory"] = True
+                if memory["synced"]:
+                    answer["synced"] = True
+            return answer
+        except HistoryUnavailable:
+            return {"error": "chatSyncError"}
         except InterruptedError:
             return {"error": "cancelled"}
         except TimeoutError:
