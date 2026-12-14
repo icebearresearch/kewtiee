@@ -31,6 +31,18 @@ You can customize the English interface labels in [static/content.json](static/c
 | Hold Ctrl while dragging, or drag the crosshair beside her name | Preview the area around the drop point. Type a question and press Enter to share it. |
 | Click the monitor in chat | Preview the display containing Yuki. Remove the preview with × or press Escape to discard it. |
 
+## Hermes Activity and Smart Notifications
+
+Start a new Hermes process after installing or updating the plugin. Keep Yuki open in the same profile. She reacts to Hermes turns, tool calls and requests for input. A bubble lets you know when a turn finishes, fails or stops. A completed turn means Hermes finished responding. Check the answer to see whether the task itself succeeded.
+
+Click the bubble or open **⋯ → Hermes Activity** to review recent turns. Click a completed turn to see up to 4,000 characters of its saved answer when available. Approval prompts still require a response in Hermes. **Mute notifications** silences the bubbles and activity poses for this launch. Chat history sync is optional.
+
+The profile's local activity database keeps status, timing, counts and identifiers for up to 64 turns. The panel shows the last 30 minutes. Older records are removed on the next event. Tool arguments, prompts and replies are excluded from this database. Yuki reads a saved answer from Hermes only when you select its notification or task.
+
+Most gestures last two seconds and target 60 fps. The renderer creates 120 frames per cycle from the original drawings and bundled motion data. When seated, Yuki follows the pointer with her eyes and head while her shoulders stay still and her feet swing independently. Each sleeping breath lasts three seconds.
+
+Yuki falls with the same acceleration from any height. She takes 2.8 seconds to steady herself after a short fall. After a high drop, she sits for a moment, wipes her eyes from left to right and back with her sleeve, then slowly gets back to her feet. The full recovery takes 6.4 seconds from impact. You can pick her up again at any point.
+
 ## Chat and privacy
 
 Text chat uses Hermes Agent with your profile's model, enabled built-in memory and a limited set of tools for public web research and reading skills. Yuki has no tools for shell commands, file edits or desktop control.

@@ -4,7 +4,13 @@ version: 0.13.0
 requires_hermes: ">=0.23.6"
 description: Chat with Yuki on your desktop and ask about a screen region using Hermes.
 author: icebearresearch
-hooks: []
+hooks:
+  - pre_llm_call
+  - on_tool_start
+  - post_tool_call
+  - on_human_input_request
+  - on_human_input_resolved
+  - on_session_end
 provides_tools:
   - expedition_pet
   - expedition_companions

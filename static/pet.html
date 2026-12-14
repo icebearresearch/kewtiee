@@ -5,7 +5,9 @@
   <title>kewtiee</title><link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/pet.css"><link rel="stylesheet" href="/chat.css">
   <script src="/flight.js" defer></script><script src="/chat.js" defer></script>
-  <script src="/pet-engine.js" defer></script><script src="/pet-cels.js" defer></script><script src="/pet.js" defer></script>
+  <script src="/pet-engine.js" defer></script><script src="/motion.js" defer></script>
+  <script src="/pet-cels.js" defer></script>
+  <script src="/activity.js" defer></script><script src="/pet.js" defer></script>
 </head>
 <body>
   <svg width="0" height="0" aria-hidden="true" style="position:absolute">
@@ -26,7 +28,14 @@
         <button id="inspect" hidden><svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.5"/><path d="M10 1v4M10 15v4M1 10h4M15 10h4"/></svg></button>
         <button id="menu-toggle" title="[petMenu]" aria-label="[petMenu]" aria-expanded="false">⋯</button></div>
       <canvas id="sprite" width="440" height="440" tabindex="0" role="img"></canvas>
+      <button id="notice" hidden aria-live="polite"><i></i><span></span><b>›</b></button>
+      <section id="activity" hidden>
+        <header><strong data-copy="activityTitle"></strong><button id="close-activity" type="button">×</button></header>
+        <div id="activity-list"></div>
+        <button id="activity-mute" type="button"></button>
+      </section>
       <div id="menu" hidden>
+        <button id="show-activity" data-copy="activityTitle"></button>
         <button id="pause" data-copy="petPause">[petPause]</button>
         <button id="sit" data-copy="petSit">[petSit]</button>
         <button id="sleep" data-copy="petSleep">[petSleep]</button>

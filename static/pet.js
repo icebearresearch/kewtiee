@@ -10,7 +10,8 @@ history.replaceState(null, "", location.pathname);
 if (desktop) { document.documentElement.classList.add("desktop"); document.body.classList.add("desktop"); }
 let content = {}, language = "en";
 let engine, clips, selected, generation = 0, loading, bounds, drawBox = null, lastDrawing = null;
-let lastTime = 0, nativeX, nativeY, lastHit = null, savedBond = 0;
+let lastTime, nativeX, nativeY, lastHit = null, savedBond = 0;
+let activity, lastTick = -1;
 let nextHitRefresh = 0;
 let lastPress = false, nativePose;
 let menuOpen = false, bubbleTimer, stopped = false;
@@ -52,7 +53,7 @@ function hideChat() {
 }
 function showChat() {
   openTimer = null;
-  if (!selected || !engine || menuOpen || engine.press || !overPet || dismissed ||
+  if (!selected || !engine || menuOpen || activity?.open || engine.press || !overPet || dismissed ||
       ["fall", "drag", "recover", "land", "headpat", "pinch"].includes(engine.state)) return;
   chatOpen = engine.chatting = true;
   if (engine.state === "walk") engine.enter("idle");
@@ -132,13 +133,19 @@ async function select(character) {
 }
 function updateBond() { $("#bond").textContent = "♥".repeat(Math.min(5, Math.floor(savedBond / 20))) + "♡".repeat(5 - Math.min(5, Math.floor(savedBond / 20))); }
 function draw(snapshot) {
-  const drawing = [snapshot.chatPose || snapshot.state, snapshot.frame, snapshot.direction, snapshot.mix, snapshot.swing,
-    snapshot.gazeX, snapshot.gazeY, snapshot.headPitch, snapshot.headYaw].join("/");
-  if (drawing === lastDrawing) return;
-  lastDrawing = drawing;
+  const prev = lastDrawing;
+  const samePose = prev && (prev.chatPose || prev.state) === (snapshot.chatPose || snapshot.state) &&
+    prev.direction === snapshot.direction && prev.gazeX === snapshot.gazeX && prev.gazeY === snapshot.gazeY &&
+    prev.headPitch === snapshot.headPitch && prev.headYaw === snapshot.headYaw;
+  if (samePose && prev.frame === snapshot.frame && prev.nextFrame === snapshot.nextFrame &&
+      prev.nextState === snapshot.nextState && prev.blend === snapshot.blend &&
+      prev.mix === snapshot.mix && prev.swing === snapshot.swing) return;
+  const legsOnly = samePose && snapshot.state === "sit" && !snapshot.chatPose &&
+    snapshot.headYaw !== undefined && clips.sit.id === "yuki";
   ctx.setTransform(2, 0, 0, 2, 0, 0);
-  ctx.clearRect(0, 0, 220, 220);
-  drawBox = petArt.draw(ctx, clips, snapshot);
+  if (!legsOnly) ctx.clearRect(0, 0, 220, 220);
+  drawBox = petArt.draw(ctx, clips, snapshot, legsOnly);
+  lastDrawing = snapshot;
 }
 function zoneAt(localX, localY) {
   if (!engine || !drawBox) return null;
@@ -156,22 +163,25 @@ function localPoint(event) {
 }
 function receivePointer(x, y, localX, localY, buttons) {
   if (!engine) return;
-  const zone = zoneAt(localX, localY);
+  const overActivity = activity?.hit(localX, localY);
+  const zone = overActivity ? null : zoneAt(localX, localY);
   engine.pointerMove(x, y, zone);
   if (aiming && engine.state === "drag") {
     $("#pet").classList.add("aiming");
     $("#pet").style.setProperty("--aim-x", (x - engine.x) + "px");
     $("#pet").style.setProperty("--aim-y", (y - engine.y) + "px");
   }
-  $("#pet").dataset.zone = zone || "";
-  const inToolbar = localY >= 8 && localY <= 40 && localX >= 15 && localX <= 205;
-  const inMenu = menuOpen && localX >= 50 && localX <= 215 && localY >= 40 && localY <= 245;
+  const data = $("#pet").dataset;
+  const pointerZone = engine.state === "sleep" && zone === "cheek" ? "body" : zone || "";
+  if (data.zone !== pointerZone) data.zone = pointerZone;
+  const inToolbar = localY >= 8 && localY <= ($("#notice").hidden ? 40 : 61) && localX >= 15 && localX <= 205;
+  const inMenu = menuOpen && localX >= 50 && localX <= 215 && localY >= 40 && localY <= 214;
   // Feet can overlap the taskbar. Let clicks there reach the user's apps.
   const onBar = desktop && engine.state === "sit" && y >= bounds.top + bounds.height;
-  const hovering = !!engine.press || (!onBar && (!!zone || inToolbar || inMenu));
-  overPet = !onBar && !engine.press && !menuOpen && (!!zone || (chatOpen && inToolbar));
+  const hovering = !!engine.press || (!onBar && (!!zone || inToolbar || inMenu || overActivity));
+  overPet = !onBar && !engine.press && !menuOpen && !activity?.open && !overActivity && (!!zone || (chatOpen && inToolbar));
   scheduleChat();
-  $("#pet").dataset.hover = String(hovering);
+  if (data.hover !== String(hovering)) data.hover = String(hovering);
   // Native click-through can change while the pet naps without a system resume.
   // Retry only over the pet or its controls, never during a captured drag.
   if (desktop && (hovering !== lastHit || !!engine.press !== lastPress ||
@@ -181,7 +191,6 @@ function receivePointer(x, y, localX, localY, buttons) {
     nextHitRefresh = performance.now() + 350;
     bridge.hit(hovering, lastPress);
   }
-  if (engine.state === "sleep" && zone === "cheek") $("#pet").dataset.zone = "body";
 }
 function setAim(value) {
   aiming = value;
@@ -293,19 +302,41 @@ async function interaction(event) {
   try { const result = await api("pet/event", { character_id: event.character, event: event.type, event_id: crypto.randomUUID() }); if (selected?.id === event.character) { savedBond = result.affection; updateBond(); } }
   catch { $("#connection").hidden = false; }
 }
+// Chromium rounds rAF timestamps. Near a 60 Hz boundary that can produce
+// a double step followed by a repeated drawing. Remember the aligned time
+// so the next delta includes the remainder, without accumulating drift.
+function frameDelta(time) {
+  const elapsed = lastTime === undefined ? 0 : time - lastTime;
+  if (Math.abs(elapsed - Pet.frameMs) < .5) {
+    lastTime += Pet.frameMs;
+    return Pet.frameMs;
+  }
+  lastTime = time;
+  return elapsed;
+}
 function animate(time) {
   if (stopped) return;
-  const dt = lastTime ? time - lastTime : 0; lastTime = time;
+  const dt = frameDelta(time);
   if (engine && clips) {
+    activity.update(engine, menuOpen || aiming || !$("#bubble").hidden, dt);
     const snapshot = engine.update(menuOpen ? 0 : dt);
     const pet = $("#pet");
     if (pet.dataset.state !== snapshot.state) {
       pet.dataset.state = snapshot.state;
       $("#sit").textContent = t(snapshot.state === "sit" ? "petStand" : "petSit");
     }
-    pet.dataset.chatPose = snapshot.chatPose || "";
-    pet.dataset.frame = String(snapshot.frame);
-    pet.dataset.placed = String(snapshot.placed);
+    // Keep drag and native window motion at display rate. Sample artwork
+    // on a fixed timeline so refresh-rate rounding never slows the animation.
+    const tick = engine.artTick;
+    if (lastTick !== tick || pet.dataset.drawnState !== snapshot.state) {
+      lastTick = tick;
+      const visual = activity.pose(engine, snapshot, tick);
+      if (pet.dataset.drawnState !== snapshot.state) pet.dataset.drawnState = snapshot.state;
+      if (pet.dataset.chatPose !== (snapshot.chatPose || "")) pet.dataset.chatPose = snapshot.chatPose || "";
+      pet.dataset.frame = String(visual.sample ?? visual.frame);
+      draw(visual);
+    }
+    if (pet.dataset.placed !== String(snapshot.placed)) pet.dataset.placed = String(snapshot.placed);
     if (!desktop) {
       $("#pet").style.transform = `translate3d(${snapshot.x}px, ${snapshot.y}px, 0)`;
     } else {
@@ -318,11 +349,11 @@ function animate(time) {
         nativeX = x; nativeY = y;
       }
     }
-    draw(snapshot);
     engine.drainEvents().forEach(interaction);
     let zzz = $(".sleep-mark");
-    if (snapshot.state === "sleep" && !zzz) { zzz = document.createElement("span"); zzz.className = "sleep-mark"; zzz.textContent = "z Z"; $("#effects").append(zzz); }
-    else if (snapshot.state !== "sleep" && zzz) zzz.remove();
+    const sleeping = snapshot.state === "sleep" && !engine.busy;
+    if (sleeping && !zzz) { zzz = document.createElement("span"); zzz.className = "sleep-mark"; zzz.textContent = "z Z"; $("#effects").append(zzz); }
+    else if (!sleeping && zzz) zzz.remove();
   }
   requestAnimationFrame(animate);
 }
@@ -341,6 +372,7 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
 (async () => {
   try {
     content = await (await fetch("/content.json")).json();
+    activity = createActivity(api, t, () => { hideChat(); toggleMenu(false); });
     document.title = content.brand?.name || "kewtiee";
     document.querySelectorAll("[data-copy]").forEach(node => { node.textContent = t(node.dataset.copy); });
     $("#menu-toggle").title = t("petMenu"); $("#menu-toggle").setAttribute("aria-label", t("petMenu")); $("#bond").setAttribute("aria-label", t("petBond"));

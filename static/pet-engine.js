@@ -7,10 +7,10 @@
   "use strict";
   const WIDTH = 220, HEIGHT = 260;
   const FRAME_COUNT = 20;
-  const CHAT_CYCLES = { thinking: 3200, speaking: 2000 };
-  const CYCLES = { idle: 2400, walk: 1000, blink: 400, headpat: 1250, pinch: 900,
-    drag: 1100, fall: 520, land: 560, sleep: 6000, affection: 1500,
-    recover: 4800, sit: 2400 };
+  const CHAT_CYCLES = { thinking: 2000, speaking: 2000 };
+  const CYCLES = { idle: 2000, walk: 2000, blink: 400, headpat: 2000, pinch: 2000,
+    drag: 2000, fall: 520, land: 2800, sleep: 6000, affection: 2000,
+    recover: 6400, sit: 2000 };
   const MAX_OVERHANG = 48;
   // Distance from the overlay's top to the seated eyes, including the toolbar.
   const EYE_LINE = { yuki: 132 };
@@ -18,9 +18,18 @@
   // The gap between level and chin down is more than twice the others.
   const NOD_Y = [-15, -7, 0, 17, 23];
   const TURN_X = [-20, -10, 0, 10, 20];
-  // Land quickly, pause on the watery eyes, then get back up slowly.
-  const RECOVERY_STARTS = [0, 80, 160, 260, 390, 560, 820, 1120, 1540, 1940,
-    2270, 2560, 2830, 3100, 3380, 3650, 3900, 4150, 4400, 4620];
+  // A high drop has a short impact, then a much slower seated recovery.
+  // The first four drawings take her from contact to sitting on the floor.
+  const IMPACT_STOPS = [0, 2, 5, 10];
+  const RECOVERY_STOPS = [
+    ...IMPACT_STOPS,
+    24, 38, 53, 70, 88,  // catch her breath, then tears well up
+    115, 200, 232,       // one sleeve sweeps across both eyes, then lowers
+    255, 278, 294, 310,  // lean forward and push up to her knees
+    324, 342, 358, 369, 383
+  ];
+  const LANDING_STOPS = [0, 4, 8, 12, 17, 22, 28, 39, 45, 51,
+    58, 65, 72, 80, 88, 99, 106, 114, 122, 130, 167];
   // Follow the drawn poses up to roughly half the original head lift, then
   // retrace them. Keep the faster breathing tempo independent of pose count.
   // Lift is the measured rise near the face and cuffs, in canvas pixels.
@@ -29,20 +38,16 @@
   };
   // Each walking strip covers two steps at the displayed sprite size.
   const STRIDE = 116;
-  // Percent of the stride at which each drawing starts. Yuki has several
-  // close drawings of the same extended leg just before the loop closes.
-  const WALK_STARTS = {
-    yuki: [0, 4, 8, 14, 20, 26, 32, 38, 44, 50, 56, 62, 68, 74, 80, 85, 88, 91, 94, 97]
-  };
   const ONE_SHOT = new Set(["blink", "land", "fall", "headpat", "pinch", "affection"]);
   const PERSONALITIES = {
-    yuki: { speed: 100, idle: 6200, cuddle: 3400, sleep: 52000 },
+    yuki: { speed: STRIDE, idle: 6200, cuddle: CYCLES.headpat, sleep: 52000 },
   };
   const clamp = (value, min, max) => Math.min(Math.max(value, min), Math.max(min, max));
   // Pitch and yaw follow the eyes independently, retaining momentum on reversal.
   class HeadAxis {
-    constructor(stops) {
+    constructor(stops, continuous = false) {
       this.stops = stops;
+      this.continuous = continuous;
       this.reset();
     }
     reset() {
@@ -50,10 +55,14 @@
     }
     follow(gaze, dt) {
       const { stops } = this;
-      // Hysteresis keeps the head still when the pointer hovers at a boundary.
-      const delta = 2 * gaze - this.target;
-      if (Math.abs(delta) > .6) this.target += Math.sign(delta);
-      const goal = stops[2 + this.target];
+      if (this.continuous) {
+        this.target = 2 * gaze;
+      } else {
+        const delta = 2 * gaze - this.target;
+        if (Math.abs(delta) > .6) this.target += Math.sign(delta);
+      }
+      const index = Math.min(3, Math.floor(this.target + 2));
+      const goal = stops[index] + (stops[index + 1] - stops[index]) * (this.target + 2 - index);
       // Small substeps keep acceleration consistent on slower displays.
       while (dt > 0) {
         const step = Math.min(dt, 8);
@@ -101,8 +110,8 @@
       this.dropStart = this.floor;
       this.gazeX = 0;
       this.gazeY = 0;
-      this.pitch = new HeadAxis(NOD_Y);
-      this.yaw = new HeadAxis(TURN_X);
+      this.pitch = new HeadAxis(NOD_Y, true);
+      this.yaw = new HeadAxis(TURN_X, character === "yuki");
       this.cursor = null;
     }
     get floor() { return this.bounds.top + this.bounds.height - HEIGHT; }
@@ -111,6 +120,7 @@
       return this.state === "sit" ? this.floor + clamp(this.bounds.overhang || 0, 0, MAX_OVERHANG) : this.y;
     }
     get strideMs() { return STRIDE * 1000 / this.personality.speed; }
+    get artTick() { return tickAt(this.clock); }
     setChatAction(action, length = 0) {
       if (!action) { this.chatAction = null; return; }
       if (this.character !== "yuki" || !this.chatting || this.press ||
@@ -123,7 +133,7 @@
       }
       this.lastTouch = this.clock;
       const cycle = CHAT_CYCLES[action];
-      const repeats = action === "thinking" ? Infinity : clamp(Math.ceil(length / 75), 1, 3);
+      const repeats = action === "thinking" ? Infinity : clamp(Math.ceil(length / 110), 1, 3);
       this.chatAction = { action, start: this.clock, cycle, duration: cycle * repeats };
     }
     setBounds(bounds) {
@@ -145,10 +155,10 @@
         this.enter("headpat", this.personality.cuddle);
       } else if (kind === "pinch") {
         this.events.push({ type: "pinch", character: this.character });
-        this.enter("pinch", 1400);
+        this.enter("pinch", this.character === "yuki" ? CYCLES.pinch : 1400);
       } else if (kind === "affection") {
         this.events.push({ type: "affection", character: this.character });
-        this.enter("affection", this.personality.cuddle);
+        this.enter("affection", this.character === "yuki" ? CYCLES.affection : this.personality.cuddle);
       }
     }
     pointerMove(x, y, zone = null) {
@@ -191,7 +201,7 @@
       if (!zone) return;
       this.lastTouch = this.clock;
       this.press = { x, y, zone, time: this.clock, offsetX: x - this.x, offsetY: y - this.displayY };
-      if (this.state === "sleep") this.enter("affection", 1300);
+      if (this.state === "sleep") this.enter("affection", this.character === "yuki" ? CYCLES.affection : 1300);
       else if (this.state === "walk") this.enter("idle");
     }
     pointerUp(cancelled = false, place = false) {
@@ -204,7 +214,12 @@
         this.dropStart = this.y;
         const distance = this.floor - this.y;
         if (!this.placed && distance > 1 && !this.reducedMotion) {
-          this.enter("fall", Math.max(360, Math.sqrt(2 * distance / 1250) * 1000));
+          // Yuki falls at 70% speed under the same gravity from any height.
+          // The threshold selects the landing only.
+          const yuki = this.character === "yuki";
+          const gravity = yuki ? 4400 * .7 ** 2 : 1250;
+          const flight = Math.sqrt(2 * distance / gravity) * 1000;
+          this.enter("fall", yuki ? flight : Math.max(360, flight));
         } else this.land();
       }
       else if (!cancelled && !["pinch", "fall"].includes(this.state) &&
@@ -217,7 +232,8 @@
     land(hard = false) {
       if (!this.placed) this.y = this.floor;
       const action = hard && !this.reducedMotion ? "recover" : "land";
-      this.enter(action, CYCLES[action]);
+      const settle = this.character === "yuki" && this.state === "fall" && !this.reducedMotion;
+      this.enter(action, hard || settle ? CYCLES[action] : 550);
       this.events.push({ type: "land", character: this.character });
     }
     sit() {
@@ -237,7 +253,7 @@
       this.enter("sit");
     }
     sleep() { if (!this.press) { if (!this.placed) this.y = this.floor; this.enter("sleep"); } }
-    home() { this.placed = false; this.press = null; this.y = this.floor; this.x = clamp(this.x, this.bounds.left, this.bounds.left + this.bounds.width - WIDTH); this.lastTouch = this.clock; this.enter("affection", 1200); }
+    home() { this.placed = false; this.press = null; this.y = this.floor; this.x = clamp(this.x, this.bounds.left, this.bounds.left + this.bounds.width - WIDTH); this.lastTouch = this.clock; this.enter("affection", this.character === "yuki" ? CYCLES.affection : 1200); }
     update(milliseconds) {
       const dt = clamp(milliseconds, 0, 80);
       this.clock += dt;
@@ -261,9 +277,11 @@
           const dy = this.cursor.y - (this.displayY + EYE_LINE[this.character]);
           const x = clamp(dx / (140 + Math.abs(dy) * .45), -1, 1);
           const y = clamp(dy / (94 + Math.abs(dx) * .32), -1, 1);
-          const ease = 1 - Math.exp(-dt / 110);
+          const ease = 1 - Math.exp(-dt / (this.character === "yuki" ? 60 : 110));
           this.gazeX += (x - this.gazeX) * ease;
           this.gazeY += (y - this.gazeY) * ease;
+          if (Math.abs(this.gazeX - x) < .001) this.gazeX = x;
+          if (Math.abs(this.gazeY - y) < .001) this.gazeY = y;
           if (dt > 0) {
             this.pitch.follow(this.gazeY, dt);
             this.yaw.follow(this.gazeX, dt);
@@ -275,7 +293,7 @@
         if (this.elapsed >= this.duration && !this.press) { this.enter("idle"); this.nextAction = this.personality.idle; }
         return this.snapshot();
       }
-      if (this.chatting) return this.snapshot();
+      if (this.chatting || this.busy) return this.snapshot();
       if (!this.press && this.clock - this.lastTouch >= this.personality.sleep) { this.sleep(); return this.snapshot(); }
       if (this.reducedMotion && this.state === "walk") this.enter("idle");
       if (this.paused || this.placed || this.reducedMotion || this.press) return this.snapshot();
@@ -296,7 +314,8 @@
         else if (choice < .52) this.sit();
         else {
           this.direction = this.random() > .5 ? 1 : -1;
-          const strides = Math.round((3500 + this.random() * 5000) / this.strideMs);
+          const strides = this.character === "yuki" ? (this.random() < .5 ? 2 : 4) :
+            Math.round((3500 + this.random() * 5000) / this.strideMs);
           this.enter("walk", strides * this.strideMs);
         }
       }
@@ -306,12 +325,11 @@
       // A chat gesture changes only the drawing. Preserve the underlying
       // seat, position and pointer tracking when a reply ends.
       if (this.chatAction && this.chatting && (this.state === "sit" || this.state === "idle")) {
-        const { action, start, cycle } = this.chatAction;
-        const elapsed = this.clock - start;
-        const frame = this.reducedMotion ? (action === "thinking" ? 7 : 5) :
-          Math.floor((elapsed % cycle) * FRAME_COUNT / cycle);
+        const { action, start } = this.chatAction;
+        const pose = this.reducedMotion ? { frame: action === "thinking" ? 7 : 5 } :
+          tracks[action].at(this.artTick - tickAt(start));
         return { state: this.state, chatPose: (this.state === "sit" ? "sit-" : "") + action,
-          frame, x: this.x, y: this.displayY, direction: this.direction, reduced: this.reducedMotion,
+          ...pose, x: this.x, y: this.displayY, direction: this.direction, reduced: this.reducedMotion,
           placed: this.placed, paused: this.paused };
       }
       if (this.state === "sleep") {
@@ -325,6 +343,34 @@
         return { state: this.state, frame: rise[0], rise, lift, mix, x: this.x, y: this.y,
           direction: this.direction, reduced: this.reducedMotion, placed: this.placed, paused: this.paused };
       }
+      const track = this.character === "yuki" && !this.reducedMotion && tracks[this.state];
+      if (track) {
+        if (this.state === "fall" && this.duration) {
+          const sample = this.artTick - tickAt(this.clock - this.elapsed);
+          // The last airborne drawings already crouch. Join the outstretched
+          // arms to the matching impact instead of bending the knees twice.
+          const hard = this.floor - this.dropStart >= this.dropThreshold;
+          const impact = hard ? 12 : 10;
+          // Reserve at least half of even the shortest drop for the fall.
+          const end = Math.max(2, Math.round(this.duration / FRAME_MS));
+          const start = end - Math.min(Math.floor(end / 2), clamp(Math.round(end * .23), 6, 10));
+          const position = Math.min(impact, sample * impact / start);
+          const frame = Math.floor(position);
+          const contact = sample >= start;
+          const phase = Math.min(1, (sample - start) / (end - start));
+          return { state: "fall", frame, sample, nextFrame: contact ? 0 : frame + 1,
+            nextState: contact ? (hard ? "recover" : "land") : undefined,
+            blend: contact ? phase * phase * (3 - 2 * phase) : position - frame,
+            x: this.x, y: this.displayY, direction: this.direction,
+            reduced: false, placed: this.placed, paused: this.paused };
+        }
+        const short = ONE_SHOT.has(this.state) && this.duration && this.duration !== CYCLES[this.state];
+        const tick = short ? Math.round(this.elapsed * track.length / this.duration) :
+          this.artTick - tickAt(this.clock - this.elapsed);
+        return { state: this.state, ...track.at(tick), x: this.x, y: this.displayY,
+          direction: this.direction, headPitch: 0, headYaw: 0, gazeX: 0, gazeY: 0,
+          reduced: false, placed: this.placed, paused: this.paused };
+      }
       const once = ONE_SHOT.has(this.state);
       const cycle = once ? this.duration || CYCLES[this.state] :
         this.state === "walk" ? this.strideMs : CYCLES[this.state];
@@ -333,20 +379,17 @@
       let swing = 0;
       if (this.reducedMotion) frame = this.state === "sit" ? 2 : ["headpat", "pinch", "affection"].includes(this.state) ? 10 : 0;
       else if (this.state === "recover") {
-        frame = RECOVERY_STARTS.findLastIndex(start => start <= this.elapsed);
+        frame = tracks.recover.at(tickAt(this.elapsed)).frame;
       } else if (this.state === "sit") {
-        const phase = this.elapsed * 4 / CYCLES.sit;
+        const phase = ((this.artTick - tickAt(this.clock - this.elapsed)) % 120) / 30;
         const row = Math.floor(phase) % 4;
         const t = phase - Math.floor(phase);
-        swing = Math.round(24 * t * t * (3 - 2 * t)) / 24;
+        swing = t * t * (3 - 2 * t);
         frame = row * 5 + Math.round(2 + this.yaw.angle);
-      } else if (this.state === "walk" && WALK_STARTS[this.character]) {
-        const percent = (this.elapsed % cycle) * 100 / cycle;
-        frame = WALK_STARTS[this.character].findLastIndex(start => start <= percent);
       }
       return { state: this.state, frame, swing, x: this.x, y: this.displayY,
-        gazeX: this.state === "sit" && !this.reducedMotion ? Math.round(this.gazeX * 32) / 32 : 0,
-        gazeY: this.state === "sit" && !this.reducedMotion ? Math.round(this.gazeY * 32) / 32 : 0,
+        gazeX: this.state === "sit" && !this.reducedMotion ? this.gazeX : 0,
+        gazeY: this.state === "sit" && !this.reducedMotion ? this.gazeY : 0,
         headPitch: this.state === "sit" && !this.reducedMotion ? this.pitch.angle : 0,
         headYaw: this.state === "sit" && !this.reducedMotion ? this.yaw.angle : 0,
         direction: this.direction,
@@ -354,5 +397,83 @@
     }
     drainEvents() { return this.events.splice(0); }
   }
+  // The twenty drawings in an atlas are key poses. Playback samples the
+  // intervals between them at 60 Hz, independently of input and physics.
+  const FRAME_MS = 1000 / 60;
+  // Snap the start and display time to the same grid. Rounding their
+  // difference instead can repeat or skip a sample at 75 or 144 Hz.
+  // Round away floating-point noise at the boundary when adding 1000/60.
+  function tickAt(ms) { return Math.floor((ms + .5) / FRAME_MS + 1e-6); }
+  function timeline(length, keys, loop = true, stops = null) {
+    const order = loop ? [...keys, keys[0]] : keys;
+    const end = loop ? length : length - 1;
+    const times = stops || order.map((_, i) => Math.round(i * end / (order.length - 1)));
+    if (times.length !== order.length || times[0] !== 0 || times.at(-1) !== end ||
+        times.some((t, i) => i && t <= times[i - 1])) throw new Error("Invalid motion timing");
+    const samples = Array.from({ length }, (_, tick) => {
+      const i = times.findLastIndex(t => t <= tick);
+      const blend = i === times.length - 1 ? 0 : (tick - times[i]) / (times[i + 1] - times[i]);
+      return { frame: order[i], nextFrame: order[i + 1] ?? order[i], blend, sample: tick };
+    });
+    return { length, at: tick => samples[loop ? tick % length : Math.min(length - 1, tick)] };
+  }
+  const keys = Array.from({length: FRAME_COUNT}, (_, i) => i);
+  const first = keys.slice(0, 10), second = keys.slice(10);
+  // Keep the two strides in phase with travel. The second has a small
+  // variation in weight transfer without shifting either foot plant.
+  const cycle = Math.round(CYCLES.walk / FRAME_MS);
+  function walkCycle() {
+    const stride = cycle / 2;
+    const firstStride = timeline(stride, keys);
+    const samples = Array.from({ length: cycle }, (_, tick) => {
+      if (tick < stride) return firstStride.at(tick);
+      const s = (tick - stride) / stride;
+      const position = s * FRAME_COUNT + .32 * Math.sin(s * 2 * Math.PI);
+      const frame = Math.floor(position);
+      return { frame, nextFrame: (frame + 1) % FRAME_COUNT, blend: position - frame, sample: tick };
+    });
+    return { length: cycle, at: tick => samples[tick % cycle] };
+  }
+  // The stops describe the rhythm of the drawings, independent of frame rate.
+  function timed(order, loop, stops, length = cycle) {
+    const end = loop ? length : length - 1;
+    return timeline(length, order, loop, stops.map(t => Math.round(t * end / stops.at(-1))));
+  }
+  function landingTrack(stops, duration) {
+    const length = Math.round(duration / FRAME_MS);
+    const poses = timeline(length, [...keys, FRAME_COUNT], false, stops);
+    const start = stops.at(-2);
+    return { length, at(tick) {
+      if (tick < start) return poses.at(tick);
+      const sample = Math.min(tick, length - 1);
+      const t = (sample - start) / (length - 1 - start);
+      return { frame: FRAME_COUNT - 1, nextState: "idle", nextFrame: 0, sample,
+        blend: t * t * (3 - 2 * t) };
+    } };
+  }
+  const tracks = {
+    idle: timeline(cycle, keys),
+    drag: timeline(cycle, keys),
+    walk: walkCycle(),
+    headpat: timeline(cycle, keys, false),
+    pinch: timeline(cycle, keys, false),
+    affection: timeline(cycle, keys, false),
+    blink: timeline(Math.round(CYCLES.blink / FRAME_MS), keys, false),
+    fall: timeline(Math.round(CYCLES.fall / FRAME_MS), keys, false),
+    land: landingTrack(LANDING_STOPS, CYCLES.land),
+    recover: landingTrack(RECOVERY_STOPS, CYCLES.recover),
+    thinking: timed(keys, true, [0,4,8,13,18,24,29,34,38,42,46,48,50,52,55,60,65,69,73,76,80]),
+    speaking: timeline(cycle, keys),
+    search: timed(first, true, [0,7,13,19,26,35,44,51,58,65,72]),
+    read: timed(second, true, [0,8,13,19,25,34,43,47,50,62,76]),
+    code: timed(first, true, [0,10,19,22,25,34,43,52,55,58,68]),
+    waiting: timed([10,11,12,13,14,15,16,15,14,15,16,17,18,19], true,
+      [0,6,12,17,23,28,33,37,41,45,49,54,60,66,72]),
+    done: timed(first, false, [0,10,15,18,21,27,37,46,54,63]),
+    seatedDone: timed(first, false, [0,8,14,20,23,31,38,41,51,63]),
+    error: timed(second, false, [0,9,18,26,34,42,48,51,62,75])
+  };
+  Pet.tracks = tracks;
+  Pet.frameMs = FRAME_MS;
   return { Pet, PERSONALITIES, WIDTH, HEIGHT, MAX_OVERHANG, FRAME_COUNT, CYCLES, CHAT_CYCLES, clamp };
 });

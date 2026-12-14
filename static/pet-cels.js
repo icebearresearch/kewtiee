@@ -12,6 +12,8 @@ const petArt = (() => {
   const HAIR = {
     yuki: { fall: [2, 5, 4], land: [3, -1, -3], recover: [-24, -19, -5], sit: [-24, -19, -7],
       thinking: [-2, 0, 3], speaking: [0, 1, 3],
+      study: [-1, 3, 6], work: [-5, -3, 3], result: [-6, -2, 2],
+      "sit-study": [-11, -6, 2], "sit-work": [-9, -6, 2], "sit-result": [-19, -14, -5],
       "sit-thinking": [-26, -21, -9], "sit-speaking": [-32, -25, -12],
       "sit-up": [-7, -2, 10], "sit-rise": [-22, -18, -3],
       "sit-nod": [-10, -7, 3], "sit-dip": [-10, -7, 3], "sit-down": [-1, 1, 9] },
@@ -47,6 +49,7 @@ const petArt = (() => {
   }
   let manifest;
   async function load(id) {
+    const motion = id === "yuki" ? yukiMotion.load() : null;
     if (!manifest) {
       const response = await fetch("/cels.json");
       if (!response.ok) throw new Error("Missing cel index");
@@ -55,9 +58,20 @@ const petArt = (() => {
     async function loadStrip(state, name = state) {
       const frames = manifest[id]?.[name];
       if (frames?.length !== FRAME_COUNT) throw new Error("Incomplete animation " + id + "/" + name);
-      const image = new Image();
-      image.src = "/cels/" + id + "/" + name + ".png";
-      await image.decode();
+      const url = "/cels/" + id + "/" + name + ".png";
+      // A colour-corrected desktop strip already has its own canvas. Release
+      // its decoded source as soon as that canvas is ready.
+      const temporary = window.desktopPet && HAIR[id][name];
+      let image;
+      if (temporary) {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error("Missing animation " + name);
+        image = await createImageBitmap(await response.blob());
+      } else {
+        image = new Image();
+        image.src = url;
+        await image.decode();
+      }
       let height = 0, radius = 0;
       for (const [x, y, w, h, anchor, lx, ly, rx, ry] of frames) {
         if (x < 0 || y < 0 || w < 1 || h < 1 || x + w > image.width || y + h > image.height ||
@@ -73,23 +87,14 @@ const petArt = (() => {
       const texture = hairTexture(id, name, image, frames);
       const sleepZoom = state === "sleep" && id === "yuki" ? YUKI_SLEEP_SCALE : 1;
       const scale = Math.min(target * sleepZoom / height, 108 / radius);
-      const strip = { id, image, texture, frames, scale };
-      if (state === "sit") {
-        strip.faceStart = 5;
-        // Measure the centre of the hair silhouette once for each viewing direction.
-        const ctx = texture.getContext("2d");
-        strip.crowns = frames.map(([x, y, w, h, anchor]) => {
-          const row = ctx.getImageData(x, y + Math.round(h * .2), w, 1).data;
-          let left = 0, right = w - 1;
-          while (left < right && row[left * 4 + 3] < 128) left++;
-          while (right > left && row[right * 4 + 3] < 128) right--;
-          return ((left + right) / 2 - anchor) * scale;
-        });
-      }
+      const strip = { id, texture, frames, scale };
+      if (temporary) image.close();
+      else strip.image = image;
       return strip;
     }
     const states = Object.keys(CYCLES);
     if (id === "yuki") {
+      for (const name of ["study", "work", "result"]) states.push(name, "sit-" + name);
       for (const action of Object.keys(CHAT_CYCLES)) states.push(action, "sit-" + action);
     }
     const clips = await Promise.all(states.map(async state => {
@@ -102,6 +107,7 @@ const petArt = (() => {
       }
       return [state, strip];
     }));
+    await motion;
     return Object.fromEntries(clips);
   }
   function upperLayer(clip, boundary, fade = 12) {
@@ -121,7 +127,7 @@ const petArt = (() => {
     const zoom = clip.id === "yuki" ? YUKI_SLEEP_SCALE : 1;
     const upper = upperLayer(clip, clip.id === "yuki" ? 214 - 57 * zoom : 166, 12 * zoom);
     const { paint } = upper;
-    const { image, frames, scale } = clip;
+    const { texture: image, frames, scale } = clip;
     const height = mix * lift.at(-1);
     const next = lift.findIndex(value => value >= height);
     const prev = next - 1;
@@ -161,82 +167,110 @@ const petArt = (() => {
     return [110 + (lx - anchor) * s, 214 + (ly - h) * s, 110 + (rx - anchor) * s, 214 + (ry - h) * s];
   }
   const COLUMNS = [0, 1, 2, 3, 4];
-  function neighbours(stops, value) {
-    const hi = stops.findIndex(p => p >= value);
-    if (hi <= 0 || stops[hi] === value) {
-      return [{ index: stops.at(hi), travel: 1, opacity: 1 }];
+  // The collar and braid always come from one centre drawing. Curve the
+  // seam below the chin so a low bow can overlap the collar without moving
+  // the shoulders. The boots run on their own clock below the skirt.
+  function seatedLayers(base) {
+    if (base.layers) return base.layers;
+    function layer() {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 440;
+      const paint = canvas.getContext("2d", { willReadFrequently: true });
+      paint.scale(2, 2);
+      return paint;
     }
-    const from = stops[hi - 1], to = stops[hi];
-    const t = (value - from) / (to - from);
-    // Keep line work crisp by limiting how long both outlines are visible.
-    const mix = t ** 3 / (t ** 3 + (1 - t) ** 3);
-    return [{ index: from, travel: 1 - t, opacity: 1 - mix }, { index: to, travel: t, opacity: mix }];
+    const body = layer(), head = layer(), mask = layer();
+    for (let x = 0; x < 220; x++) {
+      const t = unit((Math.abs(x - 108) - 17) / 20);
+      const edge = 127 - 15 * t*t*(3 - 2*t);
+      const fade = mask.createLinearGradient(0, edge-4, 0, edge+2);
+      fade.addColorStop(0, "#000");
+      fade.addColorStop(1, "transparent");
+      mask.fillStyle = fade;
+      mask.fillRect(x, 0, 1, 220);
+    }
+    drawCel(body, base, 7, 1);
+    body.globalCompositeOperation = "destination-out";
+    body.drawImage(mask.canvas, 0, 0, 220, 220);
+    body.globalCompositeOperation = "destination-in";
+    body.fillStyle = upperLayer(base, 170, 7).mask;
+    body.fillRect(0, 0, 220, 220);
+    base.layers = { body, head, mask };
+    return base.layers;
   }
-  function drawSeatedPose(ctx, base, frame, swing, pitch, yaw, gazeX, gazeY) {
-    const columns = neighbours(COLUMNS, yaw + 2);
-    const rowStart = frame - frame % 5;
-    const eyes = [0, 0, 0, 0], poses = [];
-    let crown = 0;
-    // On a diagonal the gaze can fall between two rows of angles and two
-    // columns. Interpolate the four eye landmarks before drawing any irises.
-    for (const vertical of neighbours(base.pitches, pitch)) {
-      const clip = base.angles[vertical.index] || base;
-      for (const horizontal of columns) {
-        const col = horizontal.index, face = clip.faceStart + col;
-        const points = eyePoints(clip, face);
-        const [dx, dy] = clip.registration?.[col] || [0, 0];
-        points[0] += dx;
-        points[2] += dx;
-        points[1] += dy;
-        points[3] += dy;
-        const travel = vertical.travel * horizontal.travel;
-        crown += (clip.crowns[face] + dx) * travel;
-        for (let i = 0; i < 4; i++) eyes[i] += points[i] * travel;
-        poses.push({ clip, col, face, points, dx, dy, weight: vertical.opacity * horizontal.opacity });
-      }
+  function axisWeights(stops, value) {
+    const hi = stops.findIndex(p => p >= value);
+    if (hi < 0) return [[stops.length - 1, 1]];
+    if (!hi || stops[hi] === value) return [[hi, 1]];
+    const t = (value - stops[hi-1]) / (stops[hi] - stops[hi-1]);
+    return [[hi-1, 1-t], [hi, t]];
+  }
+  function drawLegs(ctx, base, frame, swing, legsOnly) {
+    const index = frame - frame % 5 + 2;
+    // Cache the finished strip including the skirt seam, independent of gaze.
+    const frames = yukiMotion.framesFor("legs");
+    const key = index + ":" + swing;
+    const strip = frames.get(key);
+    if (strip) {
+      if (!legsOnly) ctx.drawImage(base.layers.body.canvas, 0, 0, 220, 220);
+      ctx.putImageData(strip, 0, 332);
+      return;
     }
-    const upper = upperLayer(base, 169), { paint } = upper;
-    // Follow the chin on a deep bow, keeping the collar out of the face.
-    const neck = 119;
-    const neckline = paint.createLinearGradient(0, neck, 0, neck + 20);
-    neckline.addColorStop(0, "#000");
-    neckline.addColorStop(1, "transparent");
+    ctx.save();
+    // The leg motion field starts at row 332 on the 2x sprite. Preserve
+    // everything above it when the head and eyes have settled.
+    if (legsOnly) {
+      ctx.beginPath();
+      ctx.rect(0, 166, 220, 54);
+      ctx.clip();
+      ctx.clearRect(0, 166, 220, 54);
+    }
+    if (swing === 0) drawCel(ctx, base, index, 1);
+    else yukiMotion.draw(ctx, base, "legs", index, (index + 5) % FRAME_COUNT, swing, 0);
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fillStyle = base.upper.mask;
+    ctx.fillRect(0, 0, 220, 220);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.drawImage(base.layers.body.canvas, 0, 0, 220, 220);
+    ctx.restore();
+    if (frames.size < 120) frames.set(key, ctx.getImageData(0, 332, 440, 108));
+  }
+  function drawYukiSeated(ctx, base, frame, swing, pitch, yaw, gazeX, gazeY) {
+    const layers = seatedLayers(base);
+    const { head, mask } = layers;
+    drawLegs(ctx, base, frame, swing, false);
+    if (layers.pitch !== pitch || layers.yaw !== yaw) {
+      const faces = [], eyes = [0, 0, 0, 0];
+      const rows = axisWeights(base.pitches, pitch), cols = axisWeights(COLUMNS, yaw + 2);
+      // Split a diagonal cell into triangles to keep at most three source
+      // outlines. Interpolate landmarks and texture motion with the same weights.
+      for (const [row, v] of rows) {
+        const clip = base.angles[base.pitches[row]] || base;
+        for (const [col, h] of cols) {
+          const sameSide = (row === rows[0][0]) === (col === cols[0][0]);
+          const weight = sameSide ? Math.min(v,h) : Math.max(0, v+h-1);
+          if (!weight) continue;
+          const face = 5 + col;
+          const points = eyePoints(clip, face);
+          for (let i = 0; i < 4; i++) eyes[i] += weight * points[i];
+          faces.push({ clip, face, weight, id: row*5 + col });
+        }
+      }
+      head.clearRect(0, 0, 220, 220);
+      head.globalCompositeOperation = "source-over";
+      if (faces.length === 1) drawCel(head, faces[0].clip, faces[0].face, 1);
+      else yukiMotion.head(head, faces);
+      head.globalCompositeOperation = "destination-in";
+      head.drawImage(mask.canvas, 0, 0, 220, 220);
+      Object.assign(layers, { eyes, pitch, yaw });
+    }
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    paint.clearRect(0, 0, 220, 220);
-    paint.globalCompositeOperation = "lighter";
-    // Keep the shoulders facing forward while the head turns and legs swing.
-    for (const { clip: view, col, weight } of poses) {
-      const clip = view.headOnly ? base : view;
-      drawCel(ctx, clip, rowStart + col, weight * (1 - swing));
-      drawCel(ctx, clip, (rowStart + col + 5) % FRAME_COUNT, weight * swing);
-      drawCel(paint, clip, 7, weight);
-    }
-    compositeUpper(ctx, upper);
-    paint.clearRect(0, 0, 220, 220);
-    paint.globalCompositeOperation = "lighter";
-    for (const { clip, face, weight, dy } of poses) {
-      drawCel(paint, clip, face, weight, crown - clip.crowns[face], dy);
-    }
-    compositeUpper(ctx, { ...upper, mask: neckline });
-    if (poses.length > 1) {
-      // Register the drawings between the eyes. Feather the
-      // overlap into the hair and collar so the crown and shoulders stay put.
-      const x = (eyes[0] + eyes[2]) / 2, y = (eyes[1] + eyes[3]) / 2;
-      const mask = paint.createRadialGradient(x, y, 17, x, y, 33);
-      mask.addColorStop(0, "#000");
-      mask.addColorStop(1, "transparent");
-      paint.clearRect(0, 0, 220, 220);
-      paint.globalCompositeOperation = "lighter";
-      for (const { clip, face, points, weight, dx, dy } of poses) {
-        drawCel(paint, clip, face, weight,
-          dx + x - (points[0] + points[2]) / 2, dy + y - (points[1] + points[3]) / 2);
-      }
-      compositeUpper(ctx, { ...upper, mask });
-    }
+    ctx.drawImage(head.canvas, 0, 0, 220, 220);
     ctx.restore();
-    drawEyes(ctx, base, gazeX, gazeY, eyes, yaw + 2);
+    drawEyes(ctx, base, gazeX, gazeY, layers.eyes, yaw + 2);
   }
+
   // Eye centres are measured on each seated drawing. The illustrated head
   // handles yaw and pitch. Both irises track the cursor within the eyelids.
   const EYES = {
@@ -285,22 +319,39 @@ const petArt = (() => {
       ctx.restore();
     }
   }
-  function draw(ctx, clips, { state, chatPose, frame, direction, rise, lift, mix = 0, swing = 0,
-      gazeX = 0, gazeY = 0, headPitch = 0, headYaw = frame % 5 - 2 }) {
-    if (chatPose) state = chatPose;
+  function draw(ctx, clips, { state, chatPose, frame, nextState, nextFrame = frame, blend = 0, direction, rise, lift, mix = 0, swing = 0,
+      gazeX = 0, gazeY = 0, headPitch = 0, headYaw = frame % 5 - 2 }, legsOnly = false) {
+    if (chatPose) { state = chatPose; nextState = undefined; }
+    if (nextState && blend === 1) {
+      state = nextState;
+      frame = nextFrame;
+      blend = 0;
+      nextState = undefined;
+    }
     const clip = clips[state];
+    if (state === "sleep" && clip.id === "yuki") yukiMotion.framesFor("sleep");
     const { texture: image, frames, scale } = clip;
     const [sx, sy, sw, sh, anchor] = frames[frame];
-    const width = sw * scale, height = sh * scale;
-    const left = 110 - anchor * scale, y = 214 - height;
+    const target = nextState ? clips[nextState] : clip;
+    const next = target.frames[nextFrame];
+    const width = sw * scale * (1-blend) + next[2] * target.scale * blend;
+    const height = sh * scale * (1-blend) + next[3] * target.scale * blend;
+    const hops = [0, 0, 12, 25, 11];
+    const jump = state === "result" ? (hops[frame] || 0)*(1-blend) + (hops[nextFrame] || 0)*blend : 0;
+    const left = 110 - anchor * scale * (1-blend) - next[4] * target.scale * blend, y = 214 - height - jump;
     if (state === "sit") {
-      drawSeatedPose(ctx, clip, frame, swing, headPitch, headYaw, gazeX, gazeY);
+      if (legsOnly) drawLegs(ctx, clip, frame, swing, true);
+      else drawYukiSeated(ctx, clip, frame, swing, headPitch, headYaw, gazeX, gazeY);
       return { x: left, y, width, height };
     }
     const mirror = state === "walk" && direction < 0;
     ctx.save();
     if (mirror) { ctx.translate(220, 0); ctx.scale(-1, 1); }
-    ctx.drawImage(image, sx, sy, sw, sh, left, y, width, height);
+    if (state === "recover" && clip.id === "yuki" && frame >= 8 && frame <= 10)
+      yukiMotion.wipe(ctx, clip, frame, blend);
+    else if (blend > 0 && (nextState || nextFrame !== frame))
+      yukiMotion.draw(ctx, clip, nextState ? state + "/" + nextState : state, frame, nextFrame, blend, jump, target, mirror);
+    else ctx.drawImage(image, sx, sy, sw, sh, left, y, width, height);
     if (state === "sleep" && mix > 0) drawBreath(ctx, clips.sleep, rise, lift, mix);
     ctx.restore();
     return { x: mirror ? 220 - left - width : left, y, width, height };

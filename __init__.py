@@ -5,6 +5,7 @@ import sqlite3
 import threading
 
 from hermes_constants import get_hermes_home
+from .expedition.activity import register_activity
 
 from .expedition.server import PetServer
 from .expedition.research import Research, RUNNING
@@ -13,6 +14,7 @@ from .expedition.store import ACTIVE_ID, Store
 
 
 def register(ctx):
+    register_activity(ctx, lambda: get_hermes_home() / "plugin-data" / ctx.manifest.name)
     servers = {}
     server_lock = threading.Lock()
 

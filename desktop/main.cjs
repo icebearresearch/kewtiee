@@ -431,6 +431,7 @@ async function run(dataDirectory) {
   });
   ipcMain.on("pet:quit", event => { if (validSender(event)) app.quit(); });
   await petWindow.loadURL(petURL.href);
+  let lastPointer;
   if (!testing) cursorTimer = setInterval(() => {
     if (!ownedWindow(petWindow)) return;
     // Some Windows hibernations skip Electron's resume event.
@@ -447,7 +448,17 @@ async function run(dataDirectory) {
     const rect = chatId && ownedWindow(chatWindow) && chatWindow.isVisible() && chatWindow.getBounds();
     const overChat = !!rect && cursor.x >= rect.x && cursor.x < rect.x + rect.width &&
       cursor.y >= rect.y && cursor.y < rect.y + rect.height;
-    petWindow.webContents.send("pet:cursor", { cursor, window, overChat, area: area(screen.getDisplayMatching(window)), cursorArea: area(screen.getDisplayNearestPoint(cursor)) });
+    // Keep sampling at full rate. An unchanged pointer outside both windows
+    // only needs a periodic display refresh. Never skip hover or drag events.
+    const inside = cursor.x >= window.x && cursor.x < window.x + window.width &&
+      cursor.y >= window.y && cursor.y < window.y + window.height;
+    if (!gesture && !inside && !overChat && lastPointer?.win === petWindow &&
+        !lastPointer.inside && !lastPointer.overChat && cursor.x === lastPointer.x &&
+        cursor.y === lastPointer.y && now - lastPointer.time < 500 && now >= lastPointer.time) return;
+    lastPointer = { win: petWindow, x: cursor.x, y: cursor.y, inside, overChat, time: now };
+    const displayArea = area(screen.getDisplayMatching(window));
+    const cursorArea = gesture ? area(screen.getDisplayNearestPoint(cursor)) : displayArea;
+    petWindow.webContents.send("pet:cursor", { cursor, window, overChat, area: displayArea, cursorArea });
   }, 16);
   fs.writeFileSync(readiness, JSON.stringify({ pid: process.pid, url: localURL, started_at: new Date().toISOString() }), { mode: 0o600 });
 }

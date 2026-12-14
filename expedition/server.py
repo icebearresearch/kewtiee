@@ -16,14 +16,16 @@ from .store import Store
 from .research import Research
 from .chat import MAX_SCREEN_LENGTH, PetChat
 from .history import HistoryUnavailable
+from . import activity
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 ASSETS = {"/": "pet.html", "/content.json": "content.json", "/favicon.svg": "favicon.svg",
+          "/motion.js": "motion.js", "/cels/yuki/flow.bin": "cels/yuki/flow.bin",
           "/pet": "pet.html", "/pet.js": "pet.js", "/pet.css": "pet.css", "/pet-engine.js": "pet-engine.js",
           "/chat": "chat.html", "/chat.js": "chat.js", "/chat.css": "chat.css",
           "/flight": "flight.html", "/flight.js": "flight.js",
-          "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
+          "/activity.js": "activity.js", "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
 for action in json.loads((STATIC / "cels.json").read_text(encoding="utf-8"))["yuki"]:
     atlas = f"cels/yuki/{action}.png"
     ASSETS["/" + atlas] = atlas
@@ -83,6 +85,8 @@ class PetServer:
                         from urllib.parse import parse_qs
                         query = parse_qs(urlsplit(self.path).query)
                         self.reply(200, server.store.journal(offset=int(query.get("offset", ["0"])[0])))
+                    elif path == "/api/pet/activity":
+                        self.reply(200, activity.snapshot(store.directory))
                     elif path == "/api/pet":
                         from urllib.parse import parse_qs
                         query = parse_qs(urlsplit(self.path).query)
@@ -126,6 +130,7 @@ class PetServer:
                               "/api/pet/memory/save": server.store.configure_memory,
                               "/api/pet/memory/clear": server.store.clear_chat,
                               "/api/pet/event": server.store.pet_event}
+                    routes["/api/pet/activity/detail"] = lambda task_id: activity.detail(store.directory, task_id)
                     operation = routes.get(urlsplit(self.path).path)
                     if operation is None:
                         self.reply(404, {"error": "Not found."})
