@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const { WIDTH, HEIGHT, MAX_OVERHANG, clamp } = require("../static/pet-engine.js");
+const { CompanionClock } = require("./companion.cjs");
 const { regionAt } = require("./region.cjs");
 const args = process.argv.slice(2);
 const flag = name => args.includes(name);
@@ -31,6 +32,16 @@ async function run(dataDirectory) {
   let selectedVisible = false, interactive = false, chatHeld = false;
   let replacement, replaceTimer, replacementTimeout, wakeTimer;
   let pose = {}, gesture = false;
+  const settingsFile = path.join(dataDirectory, "companion.json");
+  let settings = { proactive: true, quiet: false };
+  try {
+    const saved = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    settings = { proactive: saved.proactive !== false, quiet: saved.quiet === true };
+  } catch (error) {
+    if (error.code !== "ENOENT") settings.quiet = true;
+  }
+  const companion = new CompanionClock();
+  let locked = false;
   const readiness = path.join(dataDirectory, "desktop-ready.json");
   const python = option("--python") || process.env.HERMES_PYTHON || "python";
   function area(display) {
@@ -190,7 +201,22 @@ async function run(dataDirectory) {
   const petURL = new URL(localURL); petURL.pathname = "/pet";
   ipcMain.handle("pet:init", event => {
     if (!validSender(event) && !(replacement && validSender(event, replacement))) throw new Error("Invalid sender");
-    return { area: area(screen.getDisplayMatching(petWindow.getBounds())) };
+    return { area: area(screen.getDisplayMatching(petWindow.getBounds())), settings };
+  });
+  ipcMain.handle("pet:settings", (event, value) => {
+    if (!validSender(event) || typeof value?.quiet !== "boolean" ||
+        typeof value.proactive !== "boolean") throw new Error("Invalid companion settings");
+    const next = { proactive: value.proactive, quiet: value.quiet };
+    fs.writeFileSync(settingsFile, JSON.stringify(next), { mode: 0o600 });
+    companion.resetSession();
+    settings = next;
+    return settings;
+  });
+  ipcMain.handle("pet:check-in", (event, available) => {
+    if (!validSender(event) || locked || settings.quiet || !settings.proactive) return;
+    const idle = powerMonitor.getSystemIdleTime();
+    return companion.sample(Date.now(), idle, available === true && selectedVisible &&
+      !capturing && !gesture && !replacement && !replaceTimer && !chatId);
   });
   let aboveBar = false;
   function ensurePetLayer(overhang = aboveBar) {
@@ -204,7 +230,7 @@ async function run(dataDirectory) {
     const x = Math.round(clamp(value.x, display.left, display.left + display.width - WIDTH));
     const floor = display.top + display.height - HEIGHT;
     const overhang = value.seated === true ? display.overhang : 0;
-    pose = { seated: value.seated === true, sleeping: value.sleeping === true,
+    pose = { seated: value.seated === true, sleeping: value.sleeping === true, manualSleep: value.manualSleep === true,
       placed: value.placed === true, paused: value.paused === true };
     const y = Math.round(clamp(value.y, display.top, floor + overhang));
     if (gesture || aboveBar !== (y > floor)) ensurePetLayer(y > floor);
@@ -254,7 +280,7 @@ async function run(dataDirectory) {
     replacement = null;
     petWindow.setPosition(x, y, false);
     petWindow.setAlwaysOnTop(true, aboveBar ? "pop-up-menu" : "floating");
-    petWindow.webContents.send("pet:restored", { ...pose, x, y, chatOpen: !!chatId, chatHeld });
+    petWindow.webContents.send("pet:restored", { ...pose, settings, x, y, chatOpen: !!chatId, chatHeld });
     syncMouseInput();
     if (!testing) petWindow.showInactive();
     previous.destroy();
@@ -274,19 +300,25 @@ async function run(dataDirectory) {
     }, 1000);
   }
   let lastTick = Date.now();
+  function lockPet() {
+    locked = true;
+    cancelGesture();
+  }
   function resumePet() {
+    locked = false;
     lastTick = Date.now();
     restoreInput();
     if (process.platform === "win32") queueReplacement();
   }
   function suspendPet() {
+    locked = true;
     clearTimeout(replaceTimer);
     replaceTimer = null;
     discardReplacement();
     cancelGesture();
   }
   powerMonitor.on("suspend", suspendPet);
-  powerMonitor.on("lock-screen", cancelGesture);
+  powerMonitor.on("lock-screen", lockPet);
   powerMonitor.on("resume", resumePet);
   powerMonitor.on("unlock-screen", resumePet);
   function closeCompanion() {
@@ -294,7 +326,7 @@ async function run(dataDirectory) {
     discardReplacement();
     clearTimeout(wakeTimer);
     powerMonitor.off("suspend", suspendPet);
-    powerMonitor.off("lock-screen", cancelGesture);
+    powerMonitor.off("lock-screen", lockPet);
     powerMonitor.off("resume", resumePet);
     powerMonitor.off("unlock-screen", resumePet);
     if (ownedWindow(chatWindow)) chatWindow.destroy();

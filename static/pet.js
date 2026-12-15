@@ -286,7 +286,7 @@ function toggleMenu(value = !menuOpen) {
 canvas.addEventListener("contextmenu", event => { event.preventDefault(); toggleMenu(); });
 $("#menu-toggle").addEventListener("click", () => toggleMenu());
 $("#pause").addEventListener("click", () => { if (engine) { engine.setPaused(!engine.paused); $("#pause").textContent = t(engine.paused ? "petResume" : "petPause"); } toggleMenu(false); });
-$("#sleep").addEventListener("click", () => { engine?.sleep(); toggleMenu(false); });
+$("#sleep").addEventListener("click", () => { engine?.sleep(true); toggleMenu(false); });
 $("#sit").addEventListener("click", () => { engine?.sit(); toggleMenu(false); });
 $("#home").addEventListener("click", () => { engine?.home(); toggleMenu(false); });
 if (desktop) {
@@ -342,9 +342,9 @@ function animate(time) {
     } else {
       const x = Math.round(snapshot.x), y = Math.round(snapshot.y);
       const seated = snapshot.state === "sit", sleeping = snapshot.state === "sleep";
-      const pose = [seated, sleeping, snapshot.placed, snapshot.paused].join("/");
+      const pose = [seated, sleeping, snapshot.placed, snapshot.paused, !!engine.manualSleep].join("/");
       if (x !== nativeX || y !== nativeY || pose !== nativePose) {
-        bridge.move(x, y, seated, sleeping, snapshot.placed, snapshot.paused);
+        bridge.move(x, y, seated, sleeping, snapshot.placed, snapshot.paused, !!engine.manualSleep);
         nativePose = pose;
         nativeX = x; nativeY = y;
       }
@@ -372,7 +372,7 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
 (async () => {
   try {
     content = await (await fetch("/content.json")).json();
-    activity = createActivity(api, t, () => { hideChat(); toggleMenu(false); });
+    activity = createActivity(api, t, () => { hideChat(); toggleMenu(false); }, bridge);
     document.title = content.brand?.name || "kewtiee";
     document.querySelectorAll("[data-copy]").forEach(node => { node.textContent = t(node.dataset.copy); });
     $("#menu-toggle").title = t("petMenu"); $("#menu-toggle").setAttribute("aria-label", t("petMenu")); $("#bond").setAttribute("aria-label", t("petBond"));
@@ -381,6 +381,7 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
       $("#inspect").title = t("petInspect");
       $("#inspect").setAttribute("aria-label", t("petInspect"));
       const initial = await bridge.init(); setBounds(initial.area);
+      activity.configure(initial.settings);
       bridge.onRestored(state => {
         engine.x = state.x;
         engine.placed = state.placed;
@@ -389,7 +390,8 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
         engine.setPaused(state.paused);
         $("#pause").textContent = t(state.paused ? "petResume" : "petPause");
         if (state.seated) engine.sit();
-        else if (state.sleeping) engine.sleep();
+        else if (state.sleeping) engine.sleep(state.manualSleep);
+        activity.configure(state.settings);
         chatOpen = engine.chatting = state.chatOpen;
         chatHeld = state.chatHeld;
         lastHit = nativePose = null;

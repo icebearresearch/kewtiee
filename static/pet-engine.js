@@ -144,6 +144,7 @@
     }
     enter(state, duration = 0) {
       this.state = state;
+      this.manualSleep = false;
       this.elapsed = 0;
       this.duration = duration;
     }
@@ -252,7 +253,12 @@
       this.yaw.reset();
       this.enter("sit");
     }
-    sleep() { if (!this.press) { if (!this.placed) this.y = this.floor; this.enter("sleep"); } }
+    sleep(manual = false) {
+      if (this.press) return;
+      if (!this.placed) this.y = this.floor;
+      this.enter("sleep");
+      this.manualSleep = manual;
+    }
     home() { this.placed = false; this.press = null; this.y = this.floor; this.x = clamp(this.x, this.bounds.left, this.bounds.left + this.bounds.width - WIDTH); this.lastTouch = this.clock; this.enter("affection", this.character === "yuki" ? CYCLES.affection : 1200); }
     update(milliseconds) {
       const dt = clamp(milliseconds, 0, 80);
@@ -451,6 +457,19 @@
         blend: t * t * (3 - 2 * t) };
     } };
   }
+  // Ease into each turn and ease out on a different beat. Fractional
+  // turning points let the return stroke pass between the outbound poses.
+  function gesture(stops) {
+    const samples = Array.from({ length: cycle }, (_, tick) => {
+      const i = Math.max(1, stops.findIndex(([when]) => tick <= when));
+      const [start, from] = stops[i - 1], [end, to] = stops[i];
+      const u = (tick - start) / (end - start);
+      const position = from + (to - from) * u * u * (3 - 2 * u);
+      const frame = Math.floor(position);
+      return { frame, nextFrame: Math.ceil(position), blend: position - frame, sample: tick };
+    });
+    return { length: cycle, at: tick => samples[Math.min(tick, cycle - 1)] };
+  }
   const tracks = {
     idle: timeline(cycle, keys),
     drag: timeline(cycle, keys),
@@ -470,6 +489,13 @@
     waiting: timed([10,11,12,13,14,15,16,15,14,15,16,17,18,19], true,
       [0,6,12,17,23,28,33,37,41,45,49,54,60,66,72]),
     done: timed(first, false, [0,10,15,18,21,27,37,46,54,63]),
+    // Two seconds per check-in. Retrace neighboring drawings for a wave,
+    // a long reach and a sleepy nod without skipping optical-flow pairs.
+    welcome: gesture([[0,0],[28,6.6],[43,4.2],[119,19]]),
+    stretch: gesture([[0,0],[44,5.3],[63,3.1],[119,9]]),
+    seatedStretch: timed(first, false, [0,8,15,26,48,69,89,103,112,119]),
+    night: timed(keys, false, [0,5,10,15,20,25,31,38,46,55,65,75,84,91,97,102,107,112,116,119]),
+    seatedNight: timed(keys, false, [0,4,8,12,15,18,21,24,27,31,36,41,47,54,64,80,92,102,111,119]),
     seatedDone: timed(first, false, [0,8,14,20,23,31,38,41,51,63]),
     error: timed(second, false, [0,9,18,26,34,42,48,51,62,75])
   };

@@ -20,6 +20,25 @@
 #activity-list button{width:100%;text-align:left;background:#f6f3fe;border-left:3px solid var(--signal,#9476cf);margin-bottom:5px}
 #activity-list small{display:block;color:#766b8a;font-size:11px}
 #activity-list p{white-space:pre-wrap;user-select:text;margin:6px 0}
+#accent{position:absolute;inset:40px 0 0;width:220px;height:220px;pointer-events:none;z-index:3}
+#menu button{padding-block:4.5px}
+#show-companion[data-quiet=true]::after{content:"☾";float:right;color:#745ca2}
+#notice.personal{gap:5px;font-size:11px;line-height:1.12;padding-inline:8px}
+#notice.personal span{flex:1;text-wrap:balance}
+#notice.personal b{font-weight:400}
+[data-phase=welcome]{--signal:#e888ab}
+[data-phase=stretch]{--signal:#e59b47}
+#companion{position:absolute;z-index:8;top:4px;left:6px;width:208px;height:204px;border:1px solid #d9d1ed;box-shadow:0 3px 7px #2e1a521c;border-radius:18px;padding:10px 12px;background:#fffdff;color:#413957;font:600 12px/1.35 "Segoe UI",sans-serif;display:flex;flex-direction:column;gap:5px}
+#companion header,#companion label{display:flex;align-items:center;justify-content:space-between;min-height:26px}
+#companion header{font-size:14px}
+#companion button{border:0;border-radius:9px;font:inherit;color:inherit;cursor:pointer}
+#companion button:hover{background:#e1d5f9}
+#companion label,#companion input{cursor:pointer}
+#companion input{width:16px;height:16px;accent-color:#795aa7}
+#companion small{flex:1;font-size:11px;font-weight:400;color:#675d78}
+#companion #close-companion{background:none;font:18px/1 sans-serif}
+#preview{padding:7px;background:#eee9fa}
+#preview:disabled{opacity:.5;cursor:default}
 #activity #activity-mute{background:#eee9fa;color:#584882}
 body:not(.desktop) #stage{margin:0;height:100dvh;border:0;border-radius:0}
 /* Suppress faint matte haze around the ink on transparent desktop windows. */

@@ -31,6 +31,14 @@ You can customize the English interface labels in [static/content.json](static/c
 | Hold Ctrl while dragging, or drag the crosshair beside her name | Preview the area around the drop point. Type a question and press Enter to share it. |
 | Click the monitor in chat | Preview the display containing Yuki. Remove the preview with × or press Escape to discard it. |
 
+## Proactive Companion
+
+Open **⋯ → Companion** on the desktop. **Preview greeting** cycles through a welcome, a movement break and a bedtime reminder. Click a check-in to dismiss it. The gestures run for two seconds at a target of 60 fps using interpolated Yuki drawings with animated accents. The seated versions keep her on the taskbar.
+
+With **Yuki’s check-ins** enabled, Yuki greets you after ten minutes away, suggests moving after two hours of active use, and suggests winding down once between 11 pm and 5 am after fifteen active minutes. A five-minute break resets the active timer. Check-ins are at least thirty minutes apart per launch. They wait for an opening and skip chat, dragging, manual sleep and active Hermes tasks. Yuki can walk a short distance toward the pointer unless you have placed her, paused walks, seated her or requested reduced motion.
+
+**Do Not Disturb** silences both check-ins and Hermes alerts. Chat and the activity list remain available. Both switches are saved in your local profile. The timer samples only the system idle duration and local clock every five seconds. It does not read your screen, input contents or app names, and sends no model requests. A completed Hermes turn uses its existing notification.
+
 ## Hermes Activity and Smart Notifications
 
 Start a new Hermes process after installing or updating the plugin. Keep Yuki open in the same profile. She reacts to Hermes turns, tool calls and requests for input. A bubble lets you know when a turn finishes, fails or stops. A completed turn means Hermes finished responding. Check the answer to see whether the task itself succeeded.

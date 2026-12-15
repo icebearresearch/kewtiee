@@ -1,7 +1,7 @@
 "use strict";
 
 // This is a view of the current profile. It cannot run a tool or approve a prompt.
-function createActivity(api, label, onOpen) {
+function createActivity(api, label, onOpen, bridge) {
   const $ = s => document.querySelector(s);
   const pet = $("#pet"), panel = $("#activity"), list = $("#activity-list");
   const notice = $("#notice"), mute = $("#activity-mute");
@@ -13,6 +13,9 @@ function createActivity(api, label, onOpen) {
   let animKey, firstTick, target, approach, moving, active, walked;
   const dismissed = new Set();
   const pending = [];
+  let ready = false;
+  const companion = createCompanion(bridge, label, onOpen, () => ready);
+  const accent = createAccent($("#accent"));
   function button(text, fn) {
     const el = document.createElement("button");
     el.textContent = text;
@@ -66,7 +69,13 @@ function createActivity(api, label, onOpen) {
     detailId = null;
     list.replaceChildren();
   };
-  notice.onclick = () => open(active);
+  notice.onclick = () => {
+    if (!active) return;
+    if (!active.personal) return open(active);
+    current = active = target = null;
+    notice.hidden = true;
+    pet.classList.remove("notifying");
+  };
   const muteText = () => { mute.textContent = label(muted ? "activityUnmute" : "activityMute"); };
   muteText();
   mute.onclick = () => {
@@ -88,7 +97,7 @@ function createActivity(api, label, onOpen) {
       if (seen.get(task.id) === task.phase) continue;
       seen.set(task.id, task.phase);
       dismissed.delete(task.id);
-      if (!muted && final(task.phase) && task.age < 15 && detailId !== task.id) {
+      if (!muted && !companion.quiet && final(task.phase) && task.age < 15 && detailId !== task.id) {
         pending.push({ ...task, queued: performance.now() });
       }
     }
@@ -109,10 +118,13 @@ function createActivity(api, label, onOpen) {
 
   function update(engine, blocked, dt) {
     const now = performance.now();
-    const available = !blocked && panel.hidden && !engine.press && !engine.chatting &&
+    const available = !blocked && panel.hidden && !companion.open && !companion.quiet && !engine.press && !engine.chatting &&
       engine.character === "yuki" && ["idle", "walk", "sit", "sleep"].includes(engine.state);
     const waiting = tasks.find(t => t.phase === "waiting" && !dismissed.has(t.id));
-    if (current && now >= current.expires) current = null;
+    if (pending.length && (companion.quiet || muted)) pending.length = 0;
+    if (current && (now >= current.expires || companion.quiet || (muted && !current.personal) ||
+        (current.personal && (!available || !companion.enabled || pending.length ||
+          (!muted && tasks.some(t => !final(t.phase))))))) current = null;
     // Pausing over a notification must not move it out from under the pointer.
     if (current && active === current && pet.dataset.hover === "true")
       current.expires = Math.max(current.expires, now + 3000);
@@ -120,9 +132,19 @@ function createActivity(api, label, onOpen) {
       while (pending.length && now - pending[0].queued > 60000) pending.shift();
       if (pending.length) current = { ...pending.shift(), expires: now + 9000 };
     }
-    active = available && !muted && (waiting || current ||
-      tasks.find(t => !final(t.phase) && !dismissed.has(t.id)));
-    engine.busy = !panel.hidden || !!active;
+    const task = !muted && (waiting || tasks.find(t => !final(t.phase) && !dismissed.has(t.id)));
+    ready = available && !engine.manualSleep && !current && !task &&
+      !engine.chatAction && pet.dataset.hover !== "true" && !tasks.some(t => !final(t.phase));
+    const item = companion.take();
+    if (item && available && !current && !task && (ready || item.demo)) {
+      current = item;
+      if (engine.state === "sleep" && !engine.manualSleep) {
+        engine.enter("idle");
+        engine.lastTouch = engine.clock;
+      }
+    }
+    active = available && ((!muted && waiting) || current || task);
+    engine.busy = !panel.hidden || companion.open || !!active;
     const key = active ? active.id + active.phase : "";
     if (key !== animKey) {
       animKey = key;
@@ -135,14 +157,22 @@ function createActivity(api, label, onOpen) {
       if (active) {
         if (engine.state === "walk") engine.enter("idle");
         notice.dataset.phase = active.phase;
-        notice.querySelector("span").textContent = title(active.phase);
+        notice.classList.toggle("personal", !!active.personal);
+        notice.querySelector("b").textContent = active.personal ? "×" : "›";
+        notice.querySelector("span").textContent = active.text ||
+          (active.phase === "done" && companion.enabled ? label("companionDone") : title(active.phase));
+        if (active.personal) notice.setAttribute("aria-label", active.text + " · " + label("companionDismiss"));
+        else notice.removeAttribute("aria-label");
         if ((active === current || active === waiting) && engine.cursor && engine.state === "idle" &&
-            !engine.placed && !engine.paused && !engine.reducedMotion) {
+            !engine.placed && !engine.paused && !engine.reducedMotion &&
+            (!active.personal || (!active.demo && active.phase !== "night"))) {
           const dx = engine.cursor.x - engine.x - 110;
           if (Math.abs(dx) > 200) {
             const b = engine.bounds;
             approach = Math.sign(dx);
-            target = CompanionPet.clamp(engine.cursor.x - 110 - approach * 145, b.left, b.left + b.width - 220);
+            const goal = engine.cursor.x - 110 - approach * 145;
+            const destination = active.personal ? engine.x + CompanionPet.clamp(goal - engine.x, -260, 260) : goal;
+            target = CompanionPet.clamp(destination, b.left, b.left + b.width - 220);
           }
         }
       }
@@ -163,6 +193,8 @@ function createActivity(api, label, onOpen) {
   const sheets = { search: "study", read: "study", code: "work", waiting: "work",
     done: "result", error: "result", thinking: "thinking", working: "thinking" };
   function pose(engine, snapshot, clockTick) {
+    if (!active || moving || engine.reducedMotion || !companion.enabled || engine.press ||
+        engine.chatting || !["idle", "sit", "sleep"].includes(snapshot.state)) accent(null);
     if (!active || engine.press || engine.chatting || !["idle", "sit", "sleep"].includes(snapshot.state)) return snapshot;
     const { tracks } = CompanionPet.Pet;
     if (moving) return { ...snapshot, chatPose: "walk", direction: approach,
@@ -170,16 +202,22 @@ function createActivity(api, label, onOpen) {
     firstTick ??= clockTick;
     const tick = clockTick - firstTick;
     const phase = active.phase === "stopped" ? "error" : active.phase;
-    const track = phase === "done" && snapshot.state === "sit" ? tracks.seatedDone : tracks[phase] || tracks.thinking;
-    if (final(active.phase) && tick >= track.length) return snapshot;
-    const sheet = sheets[phase] || "thinking";
-    const chatPose = snapshot.state === "sit" ? "sit-" + sheet : sheet;
+    const seated = snapshot.state === "sit";
+    const track = seated && phase === "stretch" ? tracks.seatedStretch :
+      seated && phase === "night" ? tracks.seatedNight :
+      seated && phase === "done" ? tracks.seatedDone : tracks[phase] || tracks.thinking;
+    if (!engine.reducedMotion && companion.enabled)
+      accent(active.personal || phase === "done" ? phase : null, tick);
+    if ((active.personal || final(active.phase)) && tick >= track.length) return snapshot;
+    const sheet = active.personal ? (phase === "night" && !seated ? "affection" :
+      phase === "stretch" ? "result" : "speaking") : sheets[phase] || "thinking";
+    const chatPose = seated ? "sit-" + sheet : sheet;
     const sample = track.at(engine.reducedMotion ? Math.floor(track.length * .4) : tick);
     return { ...snapshot, chatPose, ...sample, blend: engine.reducedMotion ? 0 : sample.blend };
   }
   function hit(x, y) {
-    return (!panel.hidden && x >= 5 && x <= 215 && y >= 4 && y <= 215) ||
+    return ((!panel.hidden || companion.open) && x >= 5 && x <= 215 && y >= 4 && y <= 215) ||
       (!notice.hidden && x >= 16 && x <= 204 && y >= 1 && y <= 33);
   }
-  return { update, pose, hit, get open() { return !panel.hidden; } };
+  return { update, pose, hit, configure: companion.configure, get open() { return !panel.hidden || companion.open; } };
 }

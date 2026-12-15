@@ -25,7 +25,7 @@ ASSETS = {"/": "pet.html", "/content.json": "content.json", "/favicon.svg": "fav
           "/pet": "pet.html", "/pet.js": "pet.js", "/pet.css": "pet.css", "/pet-engine.js": "pet-engine.js",
           "/chat": "chat.html", "/chat.js": "chat.js", "/chat.css": "chat.css",
           "/flight": "flight.html", "/flight.js": "flight.js",
-          "/activity.js": "activity.js", "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
+          "/companion.js": "companion.js", "/activity.js": "activity.js", "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
 for action in json.loads((STATIC / "cels.json").read_text(encoding="utf-8"))["yuki"]:
     atlas = f"cels/yuki/{action}.png"
     ASSETS["/" + atlas] = atlas

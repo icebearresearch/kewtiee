@@ -65,8 +65,10 @@ contextBridge.exposeInMainWorld("desktopPet", Object.freeze({
     return true;
   },
   init: () => ipcRenderer.invoke("pet:init"),
-  move: (x, y, seated = false, sleeping = false, placed = false, paused = false) =>
-    ipcRenderer.send("pet:move", { x, y, seated, sleeping, placed, paused }),
+  saveSettings: value => ipcRenderer.invoke("pet:settings", value),
+  checkIn: available => ipcRenderer.invoke("pet:check-in", available),
+  move: (x, y, seated = false, sleeping = false, placed = false, paused = false, manualSleep = false) =>
+    ipcRenderer.send("pet:move", { x, y, seated, sleeping, placed, paused, manualSleep }),
   hit: (active, pressed = false) => {
     watching = process.platform === "win32" && active && !pressed;
     if (!watching) resetProbe();
