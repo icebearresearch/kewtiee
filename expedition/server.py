@@ -17,6 +17,7 @@ from .research import Research
 from .chat import MAX_SCREEN_LENGTH, PetChat
 from .history import HistoryUnavailable
 from . import activity
+from .reminders import Reminders
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -25,7 +26,8 @@ ASSETS = {"/": "pet.html", "/content.json": "content.json", "/favicon.svg": "fav
           "/pet": "pet.html", "/pet.js": "pet.js", "/pet.css": "pet.css", "/pet-engine.js": "pet-engine.js",
           "/chat": "chat.html", "/chat.js": "chat.js", "/chat.css": "chat.css",
           "/flight": "flight.html", "/flight.js": "flight.js",
-          "/companion.js": "companion.js", "/activity.js": "activity.js", "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
+          "/reminders.js": "reminders.js", "/companion.js": "companion.js", "/activity.js": "activity.js",
+          "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
 for action in json.loads((STATIC / "cels.json").read_text(encoding="utf-8"))["yuki"]:
     atlas = f"cels/yuki/{action}.png"
     ASSETS["/" + atlas] = atlas
@@ -36,6 +38,7 @@ class PetServer:
         self.store = store
         self.research = Research(store, researcher)
         self.chat = PetChat(store, self.research.stop, responder)
+        reminders = Reminders(store.directory)
         sheets = json.loads((STATIC / "cels.json").read_text(encoding="utf-8"))
         sheets = {key: sheets[key] for key in store.characters}
         self.token = secrets.token_urlsafe(32)
@@ -86,7 +89,14 @@ class PetServer:
                         query = parse_qs(urlsplit(self.path).query)
                         self.reply(200, server.store.journal(offset=int(query.get("offset", ["0"])[0])))
                     elif path == "/api/pet/activity":
-                        self.reply(200, activity.snapshot(store.directory))
+                        result = activity.snapshot(store.directory)
+                        try:
+                            result.update(reminders.items(due_only=True))
+                        except sqlite3.Error:
+                            pass
+                        self.reply(200, result)
+                    elif path == "/api/pet/reminders":
+                        self.reply(200, reminders.items())
                     elif path == "/api/pet":
                         from urllib.parse import parse_qs
                         query = parse_qs(urlsplit(self.path).query)
@@ -131,6 +141,7 @@ class PetServer:
                               "/api/pet/memory/clear": server.store.clear_chat,
                               "/api/pet/event": server.store.pet_event}
                     routes["/api/pet/activity/detail"] = lambda task_id: activity.detail(store.directory, task_id)
+                    routes["/api/pet/reminders"] = reminders.change
                     operation = routes.get(urlsplit(self.path).path)
                     if operation is None:
                         self.reply(404, {"error": "Not found."})

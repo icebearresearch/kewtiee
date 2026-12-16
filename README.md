@@ -31,6 +31,14 @@ You can customize the English interface labels in [static/content.json](static/c
 | Hold Ctrl while dragging, or drag the crosshair beside her name | Preview the area around the drop point. Type a question and press Enter to share it. |
 | Click the monitor in chat | Preview the display containing Yuki. Remove the preview with × or press Escape to discard it. |
 
+## Smart Reminders
+
+Ask Yuki in text chat to set a one-time reminder. For example, try “Remind me in 20 minutes to stretch”, “Remind me to call Sam tomorrow at 9 am” or “Show my reminders”. Use a 24-hour clock or include am or pm. A time without a date means the next occurrence in the desktop's local time.
+
+Click the reminder bubble or open **⋯ → Reminders**. **Snooze 10m** moves a due reminder ten minutes ahead. **Done** and **Cancel** remove the item. Reminders wait while chat is open or Do Not Disturb is on. If Yuki is closed, overdue items appear when you reopen her. A missed bubble leaves the item in the list.
+
+Hermes can use the `kewtiee_reminders` tool to create, list, snooze and remove the same reminders in the same profile. Restart Hermes after upgrading to load the tool. Pending reminders are saved locally in `reminders.sqlite3`, separately from chat history. Clearing chat does not cancel them. Yuki handles supported text commands locally. Screen questions never set reminders. This feature does not create cron jobs or send messages to external channels.
+
 ## Proactive Companion
 
 Open **⋯ → Companion** on the desktop. **Preview greeting** cycles through a welcome, a movement break and a bedtime reminder. Click a check-in to dismiss it. The gestures run for two seconds at a target of 60 fps using interpolated Yuki drawings with animated accents. The seated versions keep her on the taskbar.

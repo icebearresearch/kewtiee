@@ -12,6 +12,7 @@ hooks:
   - on_human_input_resolved
   - on_session_end
 provides_tools:
+  - kewtiee_reminders
   - expedition_pet
   - expedition_companions
   - expedition_choose

@@ -16,6 +16,7 @@ function createActivity(api, label, onOpen, bridge) {
   let ready = false;
   const companion = createCompanion(bridge, label, onOpen, () => ready);
   const accent = createAccent($("#accent"));
+  const reminders = createReminders(api, label, onOpen);
   function button(text, fn) {
     const el = document.createElement("button");
     el.textContent = text;
@@ -71,6 +72,7 @@ function createActivity(api, label, onOpen, bridge) {
   };
   notice.onclick = () => {
     if (!active) return;
+    if (active.phase === "reminder") return reminders.open(active.id);
     if (!active.personal) return open(active);
     current = active = target = null;
     notice.hidden = true;
@@ -108,8 +110,12 @@ function createActivity(api, label, onOpen, bridge) {
   }
   async function poll() {
     try {
-      const { tasks } = await api("pet/activity");
-      if (!stopped) receive(tasks);
+      const version = reminders.version;
+      const { tasks, reminders: due } = await api("pet/activity");
+      if (!stopped) {
+        receive(tasks);
+        if (due) reminders.receive(due, version);
+      }
     } catch { tasks = []; }
     if (!stopped) nextPoll = setTimeout(poll, tasks.some(t => !final(t.phase)) ? 400 : 800);
   }
@@ -118,7 +124,7 @@ function createActivity(api, label, onOpen, bridge) {
 
   function update(engine, blocked, dt) {
     const now = performance.now();
-    const available = !blocked && panel.hidden && !companion.open && !companion.quiet && !engine.press && !engine.chatting &&
+    const available = !blocked && panel.hidden && !companion.open && !reminders.visible && !companion.quiet && !engine.press && !engine.chatting &&
       engine.character === "yuki" && ["idle", "walk", "sit", "sleep"].includes(engine.state);
     const waiting = tasks.find(t => t.phase === "waiting" && !dismissed.has(t.id));
     if (pending.length && (companion.quiet || muted)) pending.length = 0;
@@ -128,23 +134,25 @@ function createActivity(api, label, onOpen, bridge) {
     // Pausing over a notification must not move it out from under the pointer.
     if (current && active === current && pet.dataset.hover === "true")
       current.expires = Math.max(current.expires, now + 3000);
-    if (available && !waiting && !current) {
+    const reminder = reminders.alert(available && (muted || !waiting), now, pet.dataset.hover === "true");
+    if (reminder && current?.personal) current = null;
+    if (available && !waiting && !current && !reminder) {
       while (pending.length && now - pending[0].queued > 60000) pending.shift();
       if (pending.length) current = { ...pending.shift(), expires: now + 9000 };
     }
     const task = !muted && (waiting || tasks.find(t => !final(t.phase) && !dismissed.has(t.id)));
-    ready = available && !engine.manualSleep && !current && !task &&
+    ready = available && !engine.manualSleep && !current && !task && !reminder &&
       !engine.chatAction && pet.dataset.hover !== "true" && !tasks.some(t => !final(t.phase));
     const item = companion.take();
-    if (item && available && !current && !task && (ready || item.demo)) {
+    if (item && available && !reminder && !current && !task && (ready || item.demo)) {
       current = item;
       if (engine.state === "sleep" && !engine.manualSleep) {
         engine.enter("idle");
         engine.lastTouch = engine.clock;
       }
     }
-    active = available && ((!muted && waiting) || current || task);
-    engine.busy = !panel.hidden || companion.open || !!active;
+    active = available && ((!muted && waiting) || reminder || current || task);
+    engine.busy = !panel.hidden || companion.open || reminders.visible || !!active;
     const key = active ? active.id + active.phase : "";
     if (key !== animKey) {
       animKey = key;
@@ -203,21 +211,22 @@ function createActivity(api, label, onOpen, bridge) {
     const tick = clockTick - firstTick;
     const phase = active.phase === "stopped" ? "error" : active.phase;
     const seated = snapshot.state === "sit";
-    const track = seated && phase === "stretch" ? tracks.seatedStretch :
+    const track = phase === "reminder" ? tracks.welcome :
+      seated && phase === "stretch" ? tracks.seatedStretch :
       seated && phase === "night" ? tracks.seatedNight :
       seated && phase === "done" ? tracks.seatedDone : tracks[phase] || tracks.thinking;
     if (!engine.reducedMotion && companion.enabled)
-      accent(active.personal || phase === "done" ? phase : null, tick);
-    if ((active.personal || final(active.phase)) && tick >= track.length) return snapshot;
-    const sheet = active.personal ? (phase === "night" && !seated ? "affection" :
+      accent(active.personal || phase === "done" || phase === "reminder" ? phase : null, tick);
+    if ((active.personal || phase === "reminder" || final(active.phase)) && tick >= track.length) return snapshot;
+    const sheet = phase === "reminder" ? "speaking" : active.personal ? (phase === "night" && !seated ? "affection" :
       phase === "stretch" ? "result" : "speaking") : sheets[phase] || "thinking";
     const chatPose = seated ? "sit-" + sheet : sheet;
     const sample = track.at(engine.reducedMotion ? Math.floor(track.length * .4) : tick);
     return { ...snapshot, chatPose, ...sample, blend: engine.reducedMotion ? 0 : sample.blend };
   }
   function hit(x, y) {
-    return ((!panel.hidden || companion.open) && x >= 5 && x <= 215 && y >= 4 && y <= 215) ||
+    return ((!panel.hidden || companion.open || reminders.visible) && x >= 5 && x <= 215 && y >= 4 && y <= 215) ||
       (!notice.hidden && x >= 16 && x <= 204 && y >= 1 && y <= 33);
   }
-  return { update, pose, hit, configure: companion.configure, get open() { return !panel.hidden || companion.open; } };
+  return { update, pose, hit, configure: companion.configure, get open() { return !panel.hidden || companion.open || reminders.visible; } };
 }

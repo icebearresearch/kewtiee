@@ -8,6 +8,7 @@ import time
 from .research import ERRORS, LIMIT, run_hermes
 from .store import source_url, text_value
 from .history import HistoryUnavailable
+from .reminders import Reminders
 
 MAX_SCREEN_LENGTH = 2 * 1024 * 1024  # base64 characters, 1.5 MiB JPEG
 
@@ -89,7 +90,8 @@ class PetChat:
                 brief["note"] = memory["note"]
                 if memory["enabled"]:
                     brief["history"] = memory["turns"]
-            result = self.respond(brief, progress)
+            reply = None if screen is not None else Reminders(self.store.directory).chat(brief["topic"])
+            result = self.respond(brief, progress) if reply is None else {"reply": reply, "sources": []}
             progress(None)
             if "error" in result:
                 error = result["error"]

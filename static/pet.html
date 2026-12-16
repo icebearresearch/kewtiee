@@ -7,6 +7,7 @@
   <script src="/flight.js" defer></script><script src="/chat.js" defer></script>
   <script src="/pet-engine.js" defer></script><script src="/motion.js" defer></script>
   <script src="/pet-cels.js" defer></script>
+  <script src="/reminders.js" defer></script>
   <script src="/companion.js" defer></script>
   <script src="/activity.js" defer></script><script src="/pet.js" defer></script>
 </head>
@@ -43,7 +44,14 @@
         <small id="companion-info" role="status"></small>
         <button id="preview" type="button"></button>
       </section>
+      <section id="reminders" hidden aria-labelledby="reminder-heading">
+        <header><strong id="reminder-heading" data-copy="reminderTitle"></strong><button id="close-reminders" type="button">×</button></header>
+        <div id="reminder-status" role="status"></div>
+        <div id="reminder-list"></div>
+        <small data-copy="reminderHint"></small>
+      </section>
       <div id="menu" hidden>
+        <button id="show-reminders" data-copy="reminderTitle"></button>
         <button id="show-companion" data-copy="companionTitle" hidden></button>
         <button id="show-activity" data-copy="activityTitle"></button>
         <button id="pause" data-copy="petPause">[petPause]</button>

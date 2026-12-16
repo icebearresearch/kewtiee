@@ -114,6 +114,26 @@ function createAccent(canvas) {
         const u = (t*1.35 - i*.17);
         if (u > 0 && u < 1) heart(177 + 12*Math.sin(tau*u+i), 92-72*u, Math.sin(Math.PI*u)*(1.15-i*.14));
       }
+    } else if (kind === "reminder") {
+      const x = 174, y = 61 - 12 * arc;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(.43 * Math.sin(4 * tau * t) * (1 - t));
+      ctx.fillStyle = "#e68d40";
+      ctx.beginPath();
+      ctx.arc(0, 17, 3.7, 0, tau);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-11, 15);
+      ctx.bezierCurveTo(-5, 10, -12, 0, 0, 0);
+      ctx.bezierCurveTo(12, 0, 5, 10, 11, 15);
+      ctx.closePath();
+      ctx.fillStyle = "#ffc85e";
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      sparkle(x+14, y-2, 4+2*Math.sin(tau*t*3), "#ffd277");
     } else if (kind === "night") {
       const x = 175 + 5*Math.sin(tau*t), y = 55 - 18*arc;
       ctx.beginPath();
