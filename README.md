@@ -31,6 +31,14 @@ You can customize the English interface labels in [static/content.json](static/c
 | Hold Ctrl while dragging, or drag the crosshair beside her name | Preview the area around the drop point. Type a question and press Enter to share it. |
 | Click the monitor in chat | Preview the display containing Yuki. Remove the preview with × or press Escape to discard it. |
 
+## Window interaction on Windows
+
+Drag Yuki near the exposed top edge of a window. Release when **Release to sit** appears. You can aim with the pointer or the bottom of her skirt. Leave at least 210 logical pixels above the window. Yuki follows it as it moves or resizes, grips the edge during quick movements and drops if it closes, minimizes or moves out of reach. Click through her dangling feet to reach the title bar.
+
+Choose **⋯ → Hop to window** to jump to another visible window on the same display. **Drop down** lets her fall, and **Back to taskbar** brings her home immediately. Release at the far left or right of the display for a playful peek. Shift placement and Ctrl screen questions take precedence.
+
+The desktop helper reads window geometry and visibility locally during these interactions. It never reads titles or window contents, captures the screen or controls other apps. These gestures use the existing 60 fps animation clock and respect reduced motion.
+
 ## Smart Reminders
 
 Ask Yuki in text chat to set a one-time reminder. For example, try “Remind me in 20 minutes to stretch”, “Remind me to call Sam tomorrow at 9 am” or “Show my reminders”. Use a 24-hour clock or include am or pm. A time without a date means the next occurrence in the desktop's local time.

@@ -7,6 +7,7 @@
   <script src="/flight.js" defer></script><script src="/chat.js" defer></script>
   <script src="/pet-engine.js" defer></script><script src="/motion.js" defer></script>
   <script src="/pet-cels.js" defer></script>
+  <script src="/window-seat.js" defer></script>
   <script src="/reminders.js" defer></script>
   <script src="/companion.js" defer></script>
   <script src="/activity.js" defer></script><script src="/pet.js" defer></script>
@@ -30,6 +31,8 @@
         <button id="inspect" hidden><svg width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.5"/><path d="M10 1v4M10 15v4M1 10h4M15 10h4"/></svg></button>
         <button id="menu-toggle" title="[petMenu]" aria-label="[petMenu]" aria-expanded="false">⋯</button></div>
       <canvas id="sprite" width="440" height="440" tabindex="0" role="img"></canvas>
+      <div id="edge-guide" hidden><span data-copy="edgeSit"></span></div>
+      <div id="edge-hint" role="status" data-copy="edgeMissing" hidden></div>
       <canvas id="accent" width="440" height="440" hidden aria-hidden="true"></canvas>
       <button id="notice" hidden aria-live="polite"><i></i><span></span><b>›</b></button>
       <section id="activity" hidden>
@@ -51,6 +54,7 @@
         <small data-copy="reminderHint"></small>
       </section>
       <div id="menu" hidden>
+        <button id="hop" data-copy="edgeHop" hidden></button>
         <button id="show-reminders" data-copy="reminderTitle"></button>
         <button id="show-companion" data-copy="companionTitle" hidden></button>
         <button id="show-activity" data-copy="activityTitle"></button>

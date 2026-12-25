@@ -26,6 +26,7 @@ ASSETS = {"/": "pet.html", "/content.json": "content.json", "/favicon.svg": "fav
           "/pet": "pet.html", "/pet.js": "pet.js", "/pet.css": "pet.css", "/pet-engine.js": "pet-engine.js",
           "/chat": "chat.html", "/chat.js": "chat.js", "/chat.css": "chat.css",
           "/flight": "flight.html", "/flight.js": "flight.js",
+          "/window-seat.js": "window-seat.js",
           "/reminders.js": "reminders.js", "/companion.js": "companion.js", "/activity.js": "activity.js",
           "/pet-cels.js": "pet-cels.js", "/cels.json": "cels.json"}
 for action in json.loads((STATIC / "cels.json").read_text(encoding="utf-8"))["yuki"]:

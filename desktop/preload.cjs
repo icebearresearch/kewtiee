@@ -65,6 +65,8 @@ contextBridge.exposeInMainWorld("desktopPet", Object.freeze({
     return true;
   },
   init: () => ipcRenderer.invoke("pet:init"),
+  edge: query => ipcRenderer.invoke("pet:edge", query),
+  seat: value => ipcRenderer.send("pet:seat", value),
   saveSettings: value => ipcRenderer.invoke("pet:settings", value),
   checkIn: available => ipcRenderer.invoke("pet:check-in", available),
   move: (x, y, seated = false, sleeping = false, placed = false, paused = false, manualSleep = false) =>

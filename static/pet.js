@@ -11,7 +11,7 @@ if (desktop) { document.documentElement.classList.add("desktop"); document.body.
 let content = {}, language = "en";
 let engine, clips, selected, generation = 0, loading, bounds, drawBox = null, lastDrawing = null;
 let lastTime, nativeX, nativeY, lastHit = null, savedBond = 0;
-let activity, lastTick = -1;
+let activity, windows, lastTick = -1;
 let nextHitRefresh = 0;
 let lastPress = false, nativePose;
 let menuOpen = false, bubbleTimer, stopped = false;
@@ -54,7 +54,7 @@ function hideChat() {
 function showChat() {
   openTimer = null;
   if (!selected || !engine || menuOpen || activity?.open || engine.press || !overPet || dismissed ||
-      ["fall", "drag", "recover", "land", "headpat", "pinch"].includes(engine.state)) return;
+      ["fall", "drag", "hop", "recover", "land", "headpat", "pinch"].includes(engine.state)) return;
   chatOpen = engine.chatting = true;
   if (engine.state === "walk") engine.enter("idle");
   if (desktop) return bridge.chat(selected.id);
@@ -135,6 +135,7 @@ function updateBond() { $("#bond").textContent = "♥".repeat(Math.min(5, Math.f
 function draw(snapshot) {
   const prev = lastDrawing;
   const samePose = prev && (prev.chatPose || prev.state) === (snapshot.chatPose || snapshot.state) &&
+    prev.grip === snapshot.grip &&
     prev.direction === snapshot.direction && prev.gazeX === snapshot.gazeX && prev.gazeY === snapshot.gazeY &&
     prev.headPitch === snapshot.headPitch && prev.headYaw === snapshot.headYaw;
   if (samePose && prev.frame === snapshot.frame && prev.nextFrame === snapshot.nextFrame &&
@@ -145,11 +146,12 @@ function draw(snapshot) {
   ctx.setTransform(2, 0, 0, 2, 0, 0);
   if (!legsOnly) ctx.clearRect(0, 0, 220, 220);
   drawBox = petArt.draw(ctx, clips, snapshot, legsOnly);
+  if (snapshot.grip && !legsOnly) drawGrip(ctx, snapshot.grip);
   lastDrawing = snapshot;
 }
 function zoneAt(localX, localY) {
   if (!engine || !drawBox) return null;
-  const x = localX, y = localY - 40;
+  const x = localX - (windows?.offset || 0), y = localY - 40;
   if (x < 0 || x >= 220 || y < 0 || y >= 220) return null;
   if (ctx.getImageData(Math.floor(x * 2), Math.floor(y * 2), 1, 1).data[3] < 124) return null;
   const nx = (x - drawBox.x) / drawBox.width, ny = (y - drawBox.y) / drawBox.height;
@@ -175,9 +177,10 @@ function receivePointer(x, y, localX, localY, buttons) {
   const pointerZone = engine.state === "sleep" && zone === "cheek" ? "body" : zone || "";
   if (data.zone !== pointerZone) data.zone = pointerZone;
   const inToolbar = localY >= 8 && localY <= ($("#notice").hidden ? 40 : 61) && localX >= 15 && localX <= 205;
-  const inMenu = menuOpen && localX >= 50 && localX <= 215 && localY >= 40 && localY <= 214;
+  const inMenu = menuOpen && localX >= 50 && localX <= 215 && localY >= 38 && localY <= 222;
   // Feet can overlap the taskbar. Let clicks there reach the user's apps.
-  const onBar = desktop && engine.state === "sit" && y >= bounds.top + bounds.height;
+  const onBar = desktop && (engine.edge?.id && engine.state !== "hop" ? localY >= 210 && !inMenu :
+    engine.state === "sit" && y >= bounds.top + bounds.height);
   const hovering = !!engine.press || (!onBar && (!!zone || inToolbar || inMenu || overActivity));
   overPet = !onBar && !engine.press && !menuOpen && !activity?.open && !overActivity && (!!zone || (chatOpen && inToolbar));
   scheduleChat();
@@ -205,7 +208,9 @@ function grabPet(event) {
   if (menuOpen) toggleMenu(false);
   event.preventDefault();
   canvas.setPointerCapture(event.pointerId);
-  dragOrigin = { pointerId: event.pointerId, x: engine.x, y: engine.y, bounds, placed: engine.placed, seated: engine.state === "sit" };
+  windows?.cancel();
+  dragOrigin = { pointerId: event.pointerId, x: engine.x, y: engine.y, bounds, edge: engine.edge,
+    placed: engine.placed, seated: engine.state === "sit" || !!engine.edge };
   setAim(desktop && (useHandle || (event.ctrlKey && !event.shiftKey)));
   engine.pointerDown(engine.x + point.x, engine.displayY + point.y, zone);
   if (desktop) {
@@ -227,10 +232,11 @@ document.addEventListener("pointermove", event => {
 function restoreDragOrigin() {
   engine.press = null;
   engine.placed = dragOrigin.placed;
+  engine.edge = dragOrigin.edge;
   engine.enter(dragOrigin.seated ? "sit" : "idle");
   setBounds(dragOrigin.bounds);
   engine.x = dragOrigin.x;
-  engine.y = engine.placed ? dragOrigin.y : engine.floor;
+  engine.y = engine.placed || engine.edge ? dragOrigin.y : engine.floor;
   engine.lastTouch = engine.clock;
   nativeX = Math.round(engine.x);
   nativeY = Math.round(engine.displayY);
@@ -255,6 +261,9 @@ function release(event) {
       hideTimer = null;
       chatHeld = chatOpen = engine.chatting = true;
     }
+  } else if (windows && engine?.press && engine.state === "drag" &&
+      !cancelled && !event.shiftKey && !event.ctrlKey && !aiming) {
+    windows.drop(engine, event);
   } else engine?.pointerUp(cancelled, event.shiftKey);
   endPress();
   useHandle = false;
@@ -284,6 +293,7 @@ function toggleMenu(value = !menuOpen) {
   if (value && engine?.state === "walk") engine.enter("idle");
 }
 canvas.addEventListener("contextmenu", event => { event.preventDefault(); toggleMenu(); });
+$("#hop").onclick = () => { toggleMenu(false); if (engine) windows?.hop(engine); };
 $("#menu-toggle").addEventListener("click", () => toggleMenu());
 $("#pause").addEventListener("click", () => { if (engine) { engine.setPaused(!engine.paused); $("#pause").textContent = t(engine.paused ? "petResume" : "petPause"); } toggleMenu(false); });
 $("#sleep").addEventListener("click", () => { engine?.sleep(true); toggleMenu(false); });
@@ -318,19 +328,22 @@ function animate(time) {
   if (stopped) return;
   const dt = frameDelta(time);
   if (engine && clips) {
+    windows?.step(engine, Math.max(0, Math.min(dt, 80)), aiming);
     activity.update(engine, menuOpen || aiming || !$("#bubble").hidden, dt);
     const snapshot = engine.update(menuOpen ? 0 : dt);
     const pet = $("#pet");
-    if (pet.dataset.state !== snapshot.state) {
+    if (pet.dataset.state !== snapshot.state || pet.dataset.windowSeat !== String(!!engine.edge)) {
       pet.dataset.state = snapshot.state;
-      $("#sit").textContent = t(snapshot.state === "sit" ? "petStand" : "petSit");
+      pet.dataset.windowSeat = String(!!engine.edge);
+      $("#sit").textContent = t(engine.edge ? "edgeLeave" : snapshot.state === "sit" ? "petStand" : "petSit");
     }
     // Keep drag and native window motion at display rate. Sample artwork
     // on a fixed timeline so refresh-rate rounding never slows the animation.
     const tick = engine.artTick;
     if (lastTick !== tick || pet.dataset.drawnState !== snapshot.state) {
       lastTick = tick;
-      const visual = activity.pose(engine, snapshot, tick);
+      const activityFrame = activity.pose(engine, snapshot, tick);
+      const visual = windows ? windows.pose(engine, activityFrame) : activityFrame;
       if (pet.dataset.drawnState !== snapshot.state) pet.dataset.drawnState = snapshot.state;
       if (pet.dataset.chatPose !== (snapshot.chatPose || "")) pet.dataset.chatPose = snapshot.chatPose || "";
       pet.dataset.frame = String(visual.sample ?? visual.frame);
@@ -381,6 +394,7 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
       $("#inspect").title = t("petInspect");
       $("#inspect").setAttribute("aria-label", t("petInspect"));
       const initial = await bridge.init(); setBounds(initial.area);
+      if (initial.edges) windows = createWindowSeat(bridge, setBounds);
       activity.configure(initial.settings);
       bridge.onRestored(state => {
         engine.x = state.x;
@@ -389,7 +403,8 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
         engine.setBounds(bounds);
         engine.setPaused(state.paused);
         $("#pause").textContent = t(state.paused ? "petResume" : "petPause");
-        if (state.seated) engine.sit();
+        if (state.seat && windows) windows.attach(engine, { ...state.seat, x: state.x, y: state.y, bounds }, false);
+        else if (state.seated) engine.sit();
         else if (state.sleeping) engine.sleep(state.manualSleep);
         activity.configure(state.settings);
         chatOpen = engine.chatting = state.chatOpen;
@@ -405,7 +420,7 @@ reduced.addEventListener("change", () => { if (engine) engine.reducedMotion = re
       bridge.onCursor(data => {
         if (!engine) return;
         overChat = !!data.overChat;
-        setBounds(engine.state === "drag" ? data.cursorArea : data.area);
+        if (!engine.edge) setBounds(engine.state === "drag" ? data.cursorArea : data.area);
         receivePointer(data.cursor.x, data.cursor.y, data.cursor.x - data.window.x, data.cursor.y - data.window.y);
       });
       bridge.onCancelGesture(() => {

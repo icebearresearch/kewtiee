@@ -117,6 +117,7 @@
     get floor() { return this.bounds.top + this.bounds.height - HEIGHT; }
     get dropThreshold() { return Math.max(96, (this.floor - this.bounds.top) / 2); }
     get displayY() {
+      if (this.edge) return this.y;
       return this.state === "sit" ? this.floor + clamp(this.bounds.overhang || 0, 0, MAX_OVERHANG) : this.y;
     }
     get strideMs() { return STRIDE * 1000 / this.personality.speed; }
@@ -143,6 +144,8 @@
       this.y = grounded ? this.floor : clamp(this.y, bounds.top, this.floor);
     }
     enter(state, duration = 0) {
+      if (this.edge && state === "idle") state = "sit";
+      if (this.edge && !["sit", "hop", "headpat", "pinch", "affection"].includes(state)) this.edge = null;
       this.state = state;
       this.manualSleep = false;
       this.elapsed = 0;
@@ -211,20 +214,23 @@
       this.press = null;
       this.lastTouch = this.clock;
       if (this.state === "drag") {
-        this.placed = !cancelled && place;
-        this.dropStart = this.y;
-        const distance = this.floor - this.y;
-        if (!this.placed && distance > 1 && !this.reducedMotion) {
-          // Yuki falls at 70% speed under the same gravity from any height.
-          // The threshold selects the landing only.
-          const yuki = this.character === "yuki";
-          const gravity = yuki ? 4400 * .7 ** 2 : 1250;
-          const flight = Math.sqrt(2 * distance / gravity) * 1000;
-          this.enter("fall", yuki ? flight : Math.max(360, flight));
-        } else this.land();
+        this.drop(!cancelled && place);
       }
       else if (!cancelled && !["pinch", "fall"].includes(this.state) &&
           (this.state === "sit" || this.clock - press.time < 400)) this.react("affection");
+    }
+    drop(place = false) {
+      this.edge = null;
+      this.placed = place;
+      this.dropStart = this.y;
+      this.lastTouch = this.clock;
+      const distance = this.floor - this.y;
+      if (!place && distance > 1 && !this.reducedMotion) {
+        const yuki = this.character === "yuki";
+        const gravity = yuki ? 4400 * .7 ** 2 : 1250;
+        const flight = Math.sqrt(2 * distance / gravity) * 1000;
+        this.enter("fall", yuki ? flight : Math.max(360, flight));
+      } else this.land();
     }
     setPaused(value) {
       this.paused = !!value;
@@ -239,6 +245,7 @@
     }
     sit() {
       if (this.press) return;
+      if (this.edge) return this.drop();
       this.lastTouch = this.clock;
       if (this.state === "sit") {
         this.enter("idle");
@@ -259,7 +266,7 @@
       this.enter("sleep");
       this.manualSleep = manual;
     }
-    home() { this.placed = false; this.press = null; this.y = this.floor; this.x = clamp(this.x, this.bounds.left, this.bounds.left + this.bounds.width - WIDTH); this.lastTouch = this.clock; this.enter("affection", this.character === "yuki" ? CYCLES.affection : 1200); }
+    home() { this.edge = null; this.placed = false; this.press = null; this.y = this.floor; this.x = clamp(this.x, this.bounds.left, this.bounds.left + this.bounds.width - WIDTH); this.lastTouch = this.clock; this.enter("affection", this.character === "yuki" ? CYCLES.affection : 1200); }
     update(milliseconds) {
       const dt = clamp(milliseconds, 0, 80);
       this.clock += dt;
@@ -269,7 +276,7 @@
         this.elapsed >= this.duration * .55 && this.elapsed < this.duration * .75;
       if (!holdingSmile) this.elapsed += dt;
       if (this.press?.zone === "cheek" && this.state !== "drag" && this.state !== "pinch" && this.clock - this.press.time >= 250) this.react("pinch");
-      if (this.state === "drag" || this.state === "sleep") return this.snapshot();
+      if (this.state === "drag" || this.state === "sleep" || this.state === "hop") return this.snapshot();
       if (this.state === "fall") {
         const progress = Math.min(1, this.elapsed / this.duration);
         this.y = this.dropStart + (this.floor - this.dropStart) * progress ** 2;
@@ -328,6 +335,8 @@
       return this.snapshot();
     }
     snapshot() {
+      if (this.state === "hop") return { state: "hop", x: this.x, y: this.y,
+        direction: this.direction, placed: false, paused: this.paused };
       // A chat gesture changes only the drawing. Preserve the underlying
       // seat, position and pointer tracking when a reply ends.
       if (this.chatAction && this.chatting && (this.state === "sit" || this.state === "idle")) {

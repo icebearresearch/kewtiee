@@ -6,6 +6,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const { WIDTH, HEIGHT, MAX_OVERHANG, clamp } = require("../static/pet-engine.js");
 const { CompanionClock } = require("./companion.cjs");
+const { createReader, chooseEdge } = require("./window-edges.cjs");
 const { regionAt } = require("./region.cjs");
 const args = process.argv.slice(2);
 const flag = name => args.includes(name);
@@ -44,6 +45,10 @@ async function run(dataDirectory) {
   let locked = false;
   const readiness = path.join(dataDirectory, "desktop-ready.json");
   const python = option("--python") || process.env.HERMES_PYTHON || "python";
+  const testOwner = testing ? Number(option("--edge-test-pid")) : 0;
+  const edges = process.platform === "win32" && (!testing || testOwner > 0)
+    ? createReader(python, testOwner) : null;
+  let seat = null;
   function area(display) {
     const r = display.workArea, screenRect = display.bounds;
     const bottom = screenRect.y + screenRect.height - (r.y + r.height);
@@ -156,6 +161,7 @@ async function run(dataDirectory) {
     positionChat();
   }
   function cleanup() {
+    edges?.close();
     clearInterval(cursorTimer);
     if (backend && backend.exitCode === null) backend.kill();
     try { const current = JSON.parse(fs.readFileSync(readiness, "utf8")); if (current.pid === process.pid) fs.unlinkSync(readiness); } catch { /* An absent readiness file needs no cleanup. */ }
@@ -201,7 +207,23 @@ async function run(dataDirectory) {
   const petURL = new URL(localURL); petURL.pathname = "/pet";
   ipcMain.handle("pet:init", event => {
     if (!validSender(event) && !(replacement && validSender(event, replacement))) throw new Error("Invalid sender");
-    return { area: area(screen.getDisplayMatching(petWindow.getBounds())), settings };
+    return { area: area(screen.getDisplayMatching(petWindow.getBounds())), settings, edges: !!edges };
+  });
+  ipcMain.handle("pet:edge", async (event, query) => {
+    if (!validSender(event) || !edges || !query ||
+        !["near","hop","follow"].includes(query.mode) ||
+        ![query.x, query.y, query.pointerY, query.fraction].every(Number.isFinite) ||
+        !Number.isSafeInteger(query.id) || query.fraction < 0 || query.fraction > 1) return null;
+    // A locked desktop cannot report usable geometry. Keep the last seat
+    // until the display is available instead of interpreting it as a close.
+    if (locked) return undefined;
+    const rows = await edges.read(query.mode === "follow" ? query.id : 0);
+    if (locked) return undefined;
+    if (!rows || !validSender(event)) return null;
+    return chooseEdge(rows, query, screen, area);
+  });
+  ipcMain.on("pet:seat", (event, value) => {
+    if (validSender(event)) seat = value;
   });
   ipcMain.handle("pet:settings", (event, value) => {
     if (!validSender(event) || typeof value?.quiet !== "boolean" ||
@@ -280,7 +302,7 @@ async function run(dataDirectory) {
     replacement = null;
     petWindow.setPosition(x, y, false);
     petWindow.setAlwaysOnTop(true, aboveBar ? "pop-up-menu" : "floating");
-    petWindow.webContents.send("pet:restored", { ...pose, settings, x, y, chatOpen: !!chatId, chatHeld });
+    petWindow.webContents.send("pet:restored", { ...pose, seat, settings, x, y, chatOpen: !!chatId, chatHeld });
     syncMouseInput();
     if (!testing) petWindow.showInactive();
     previous.destroy();
